@@ -113,6 +113,15 @@ suite faults.monitor {
 		let _ <- collect.trace([run(6, 1000)])
 		let faults <- all()
 		expect faults.map((f) => alertText(f).contains("boom")) == [false]
+		expect faults.map((f) => alertHtml(f).getOrElse("boom").contains("boom")) == [false]
+	}
+
+	case "the email's page names the line and links to the fault" {
+		let _ <- collect.trace([run(6, 1000)])
+		let faults <- all()
+		let pages = faults.map((f) => alertHtml(f).getOrElse(""))
+		expect pages.map((p) => p.contains("src/shop/api.bynk:6")) == [true]
+		expect pages.map((p) => p.contains("/faults/1\"")) == [true]
 	}
 
 	case "a visitor sees the sign-in form and not the faults" {

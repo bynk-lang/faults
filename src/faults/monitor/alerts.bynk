@@ -1,5 +1,6 @@
 context faults.monitor
 
+uses bynk.html
 consumes bynk { Logger }
 consumes bynk.cloudflare { Email, EmailError, EmailMessage }
 
@@ -30,23 +31,57 @@ fn alertSubject(f: Fault) -> String {
 	"\(what): \(f.kind) at \(whereOf(f))"
 }
 
-fn alertText(f: Fault) -> String {
-	let opening = if f.fixedAt.isSome() {
+fn alertOpening(f: Fault) -> String {
+	if f.fixedAt.isSome() {
 		"A fault that was marked fixed has happened again."
 	} else {
 		"A fault has happened for the first time."
 	}
-	let handler = if f.handler == "" { "not known" } else { "\(f.context) \(f.handler)".trim() }
+}
+
+fn alertHandler(f: Fault) -> String {
+	if f.handler == "" { "not known" } else { "\(f.context) \(f.handler)".trim() }
+}
+
+fn alertText(f: Fault) -> String {
 	[
-		opening,
+		alertOpening(f),
 		"",
 		"Kind: \(f.kind)",
 		"Where: \(whereOf(f))",
-		"Handler: \(handler)",
+		"Handler: \(alertHandler(f))",
 		"Worker: \(f.worker)",
 		"",
 		"\(SiteUrl)/faults/\(f.id)",
 	].join("\n")
+}
+
+type AlertMail = {
+	title: String,
+	opening: String,
+	kind: String,
+	place: String,
+	handler: String,
+	worker: String,
+	link: Href,
+}
+
+template alertMail: AlertMail = "embeds/alert.html"
+
+---
+The same email as a page, or `None` when `SITE_URL` is no web address. Like the
+text, it leaves out the fault's message.
+---
+fn alertHtml(f: Fault) -> Option[String] {
+	Href.of("\(SiteUrl)/faults/\(f.id)").map((link) => alertMail.fill(AlertMail {
+		title: alertSubject(f),
+		opening: alertOpening(f),
+		kind: f.kind,
+		place: whereOf(f),
+		handler: alertHandler(f),
+		worker: f.worker,
+		link: link,
+	}).toString())
 }
 
 ---
@@ -62,6 +97,7 @@ fn tell(f: Fault) -> Effect[()] given Logger, Store, Alerts {
 				to: [AlertTo],
 				subject: alertSubject(f),
 				text: Some(alertText(f)),
+				html: alertHtml(f),
 			})
 			match sent {
 				Ok(_) => Effect.pure(()),

@@ -7,7 +7,8 @@ returns.
 It is one Worker with a D1 database, and it runs in your own Cloudflare account.
 Your Workers don't change: Cloudflare hands their failed runs to this one.
 
-**Not tried on Cloudflare yet.** It has only run locally.
+**New.** It first ran on Cloudflare on 26 December 2026, where it caught a test
+Worker's fault at the right `.bynk` line and emailed it.
 
 ## What you need
 
@@ -30,7 +31,11 @@ Your Workers don't change: Cloudflare hands their failed runs to this one.
    ```
 
    Until it is set, no one can sign in.
-4. In each project you want to watch, add this to `bynk.toml` and deploy it:
+4. Serve it at the `SITE_URL` you chose: in the Cloudflare dashboard, add that
+   domain to the `bynk-faults` Worker. Bynk 1.2.0 doesn't attach a
+   `custom_domains` entry for this Worker
+   ([bynk#5678](https://github.com/bynk-lang/bynk/issues/5678)).
+5. In each project you want to watch, add this to `bynk.toml` and deploy it:
 
    ```toml
    [deploy]
@@ -68,3 +73,6 @@ lines for deployed Workers.
 ## Licence
 
 [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), as you prefer.
+
+The fonts in `assets/fonts`, Instrument Sans and JetBrains Mono, are under the SIL
+Open Font License, beside them.

@@ -12,6 +12,15 @@ type Shell = {
 
 template shell: Shell = "embeds/page.html"
 
+// Bynk's look. The stylesheet names the fonts, so they have fixed paths.
+asset style = "assets/site.css"
+
+asset favicon = "assets/favicon.svg" at "/favicon.svg"
+
+asset sans = "assets/fonts/InstrumentSans.woff2" at "/fonts/InstrumentSans.woff2"
+
+asset mono = "assets/fonts/JetBrainsMono.woff2" at "/fonts/JetBrainsMono.woff2"
+
 fn signedInPage(title: String, content: Html) -> Html {
 	shell.fill(
 		Shell {
@@ -28,7 +37,7 @@ email links to one, and signing in goes on to it.
 ---
 fn signInPage(refused: Bool, fault: Int) -> Html {
 	let problem = if refused {
-		html"<p role=\"alert\"><strong>That isn't the access key.</strong> It is the <code>ACCESS_KEY</code> secret of this Worker.</p>"
+		html"<p class=\"problem\" role=\"alert\"><strong>That isn't the access key.</strong> It is the <code>ACCESS_KEY</code> secret of this Worker.</p>"
 	} else {
 		Html.empty()
 	}
@@ -74,7 +83,7 @@ fn handlerOf(f: Fault) -> String {
 fn faultRow(f: Fault, now: Int) -> Html {
 	let handler = if handlerOf(f) == "" { "" } else { " in \(handlerOf(f))" }
 	let returned = if f.open == 1 && f.fixedAt.isSome() {
-		html"<strong>Returned.</strong> "
+		html"<span class=\"tag\">Returned</span> "
 	} else {
 		Html.empty()
 	}
@@ -140,7 +149,7 @@ fn faultPage(f: Fault, now: Int) -> Html {
 	signedInPage(
 		f.kind,
 		html"""
-		<h1>\(f.kind)</h1>
+		<h1 class="name">\(f.kind)</h1>
 		<pre>\(f.message)</pre>
 		<h2>Where</h2>
 		\(stackPart(f.stack))
