@@ -52,6 +52,9 @@ A fault's message and stack can hold your users' data, if your code puts it in a
 error. Both are stored in your database and shown to whoever holds the access key.
 Emails leave them out. A fault not seen for 90 days is deleted.
 
+The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in
+`src/faults/monitor/store.bynk` before the first deploy: it can't be changed after.
+
 ## Work on it
 
 ```sh

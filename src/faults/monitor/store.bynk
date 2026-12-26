@@ -3,8 +3,9 @@ context faults.monitor
 consumes bynk { Logger }
 consumes bynk.cloudflare { D1, Sql, SqlReadError }
 
-// Where faults are kept: one row per fault, however often it is seen.
-capability Store = D1
+// Where faults are kept: one row per fault, however often it is seen. Messages can hold
+// personal data, and a database can't be moved after it is created, so it is kept in the EU.
+capability Store = D1 @jurisdiction("eu")
 
 ---
 A fault as the pages and the emails show it.
