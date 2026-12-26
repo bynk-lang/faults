@@ -1,0 +1,88 @@
+commons faults.stack
+
+// Reading a JavaScript engine's stack text for the frame that names a `.bynk`
+// line. Cloudflare has already mapped the frames it can.
+---
+One frame of a stack: the function's name as the engine wrote it (`""` for a
+frame with none), the file, and the line.
+---
+type Frame = {
+	fn: String,
+	file: String,
+	line: Int,
+}
+
+---
+A frame's file relative to the project: the leading `../` steps, which lead out
+of the directory the Worker was uploaded from, are dropped.
+---
+fn projectPath(file: String) -> String {
+	file.replaceRegex("^(\\.\\.?/)+", "")
+}
+
+---
+A handler or function name without the object the generated code calls it on.
+---
+fn plainName(name: String) -> String {
+	name.replaceRegex("^(async |new )", "").replaceRegex("^(Object|Function|Provider)\\.", "")
+}
+
+---
+A frame from its name and its `file:line:column`, or `None` when the place is
+not written that way (a `native` frame).
+---
+fn frameAt(name: String, place: String) -> Option[Frame] {
+	place.lastIndexOf(":").andThen((column) => {
+		let upToLine = place.slice(0, column)
+		upToLine.lastIndexOf(":").andThen((colon) => Int.parse(upToLine.slice(
+			colon + 1,
+			upToLine.length()
+		)).map((line) => Frame {
+			fn: plainName(name),
+			file: projectPath(upToLine.slice(0, colon)),
+			line: line,
+		}))
+	})
+}
+
+---
+The frame a line of a stack holds, or `None` for a line that is not a frame.
+The two forms are `at name (file:line:column)` and `at file:line:column`.
+---
+fn frameOf(text: String) -> Option[Frame] {
+	let trimmed = text.trim()
+	if !trimmed.startsWith("at ") {
+		None
+	} else {
+		let rest = trimmed.slice(3, trimmed.length())
+		match rest.lastIndexOf(" (") {
+			Some(open) => if rest.endsWith(")") {
+				frameAt(rest.slice(0, open), rest.slice(open + 2, rest.length() - 1))
+			} else {
+				None
+			},
+			None => frameAt("", rest.replaceRegex("^async ", "")),
+		}
+	}
+}
+
+---
+Every frame of a stack, innermost first.
+---
+fn framesOf(stack: String) -> List[Frame] {
+	stack.lines().filterMap((l) => frameOf(l))
+}
+
+---
+Whether a frame is in the project's own Bynk source.
+---
+fn inBynk(frame: Frame) -> Bool {
+	frame.file.endsWith(".bynk")
+}
+
+---
+Where a fault happened: the innermost frame in a `.bynk` file.
+---
+fn placeOf(stack: String) -> Option[Frame] {
+	framesOf(stack).find((f) => inBynk(f))
+}

@@ -1,0 +1,167 @@
+suite faults.monitor {
+	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome }
+
+	fn stackAt(line: Int) -> String {
+		"Error: boom\n    at pick (../../../../src/shop/api.bynk:\(line):3)"
+	}
+
+	fn run(line: Int, at: Int) -> TraceEvent {
+		TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			version: Some("v-\(line)"),
+			at: Some(Instant.fromEpochMillis(at)),
+			status: Some(500),
+			logs: [
+				TraceLog {
+					level: LevelError,
+					message: "shop.api GET /orders/:id faulted trace=0a Error: boom\n    at index.js:1:1",
+				},
+			],
+			exceptions: [
+				TraceException {
+					name: "Error",
+					message: "boom",
+					stack: Some(stackAt(line)),
+				},
+			],
+		}
+	}
+
+	fn all() -> Effect[List[Fault]] given Store {
+		let rows <- Store.select[Fault](sql"FROM faults ORDER BY id")
+		match rows {
+			Ok(list) => list,
+			Err(_) => unreachable("the table is there"),
+		}
+	}
+
+	fn markup(r: HttpResult[()]) -> String {
+		match r {
+			Page(h) => h.toString(),
+			_ => "not a page",
+		}
+	}
+
+	case "a fault is stored with its place, handler and version, and one email is sent" {
+		let _ <- collect.trace([run(6, 1000)])
+		let faults <- all()
+		expect faults.length() == 1
+		expect faults.map((f) => handlerOf(f)) == ["shop.api GET /orders/:id"]
+		expect faults.map((f) => whereOf(f)) == ["src/shop/api.bynk:6"]
+		expect faults.map((f) => f.version) == [Some("v-6")]
+		expect Alerts.send called once
+		expect Alerts.send called with message.subject == "New fault: Error at src/shop/api.bynk:6"
+	}
+
+	case "the same fault on a moved line is counted, not listed again" {
+		let _ <- collect.trace([run(6, 1000), run(9, 2000)])
+		let faults <- all()
+		expect faults.map((f) => f.sightings) == [2]
+		expect faults.map((f) => f.line) == [Some(9)]
+		expect faults.map((f) => f.firstSeen) == [1000]
+		expect Alerts.send called once
+	}
+
+	case "a fault marked fixed opens again, with an email, when it returns" {
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(markFixedSql(1, Instant.fromEpochMillis(5000)))
+		let _ <- collect.trace([run(6, 4000)])
+		let late <- all()
+		expect late.map((f) => f.open) == [0]
+		let _ <- collect.trace([run(6, 6000)])
+		let back <- all()
+		expect back.map((f) => f.open) == [1]
+		expect Alerts.send called 2 times
+		expect Alerts.send called with message.subject == "Fault returned: Error at src/shop/api.bynk:6"
+	}
+
+	case "an email that could not be sent is tried again at the next sighting" {
+		stub Alerts.send(_) returns Err(DailyLimit)
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- collect.trace([run(6, 2000)])
+		expect Alerts.send called 2 times
+	}
+
+	case "a run stopped at a limit is a fault with no place" {
+		let _ <- collect.trace([
+			TraceEvent {
+				outcome: OutcomeExceededCpu,
+				scriptName: Some("shop-api"),
+			},
+		])
+		let faults <- all()
+		expect faults.map((f) => f.kind) == ["Out of CPU time"]
+		expect faults.map((f) => whereOf(f)) == ["shop-api"]
+	}
+
+	case "a run that went well stores nothing" {
+		let _ <- collect.trace([TraceEvent { outcome: OutcomeOk, status: Some(200) }])
+		let faults <- all()
+		expect faults.isEmpty()
+		expect Alerts.send called 0 times
+	}
+
+	case "a queue fault gives the queue, and no context" {
+		expect originOf(
+			"queue orders threw Error: x"
+		) == Some(Origin { context: "", handler: "queue orders" })
+		expect originOf("something else") == None
+	}
+
+	case "the email leaves out the fault's message" {
+		let _ <- collect.trace([run(6, 1000)])
+		let faults <- all()
+		expect faults.map((f) => alertText(f).contains("boom")) == [false]
+	}
+
+	case "a visitor sees the sign-in form and not the faults" {
+		let _ <- collect.trace([run(6, 1000)])
+		let r <- web.GET("/") by Visitor
+		expect markup(r).contains("Access key")
+		expect !markup(r).contains("shop/api")
+	}
+
+	case "the owner sees the fault at its .bynk line, escaped" {
+		let _ <- collect.trace([run(6, 1000)])
+		let r <- web.GET("/") by Owner("owner")
+		expect markup(r).contains("src/shop/api.bynk:6")
+		let one <- web.GET("/faults/:id", 1) by Owner("owner")
+		expect markup(one).contains("GET /orders/:id")
+		let none <- web.GET("/faults/:id", 99) by Owner("owner")
+		expect none is PageError(404, _)
+	}
+
+	case "only the access key signs in, and a short one signs no one in" {
+		env {
+			ACCESS_KEY = "a-long-enough-access-key"
+		}
+		let good <- web.POST("/sign-in", SignIn { key: "a-long-enough-access-key" }) by Visitor
+		expect good is SeeOther("/")
+		let bad <- web.POST("/sign-in", SignIn { key: "a-long-enough-access-kez" }) by Visitor
+		expect bad is PageError(403, _)
+	}
+
+	case "signing in from an emailed link goes on to the fault" {
+		env {
+			ACCESS_KEY = "a-long-enough-access-key"
+		}
+		let _ <- collect.trace([run(6, 1000)])
+		let form <- web.GET("/faults/:id", 1) by Visitor
+		expect markup(form).contains("name=\"fault\" value=\"1\"")
+		expect !markup(form).contains("shop/api")
+		let r <- web.POST("/sign-in", SignIn {
+			key: "a-long-enough-access-key",
+			fault: 1,
+		}) by Visitor
+		expect r is SeeOther("/faults/1")
+	}
+
+	case "a short access key signs no one in" {
+		env {
+			ACCESS_KEY = "short"
+		}
+		let r <- web.POST("/sign-in", SignIn { key: "short" }) by Visitor
+		expect r is PageError(403, _)
+	}
+}

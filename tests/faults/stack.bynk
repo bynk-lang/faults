@@ -1,0 +1,33 @@
+suite faults.stack {
+	case "a mapped frame gives its function, project path and line" {
+		expect frameOf(
+			"    at Object.http_GET_boom (../../../../src/shop/api.bynk:14:5)"
+		) == Some(Frame { fn: "http_GET_boom", file: "src/shop/api.bynk", line: 14 })
+	}
+
+	case "a frame with no function is read" {
+		expect frameOf(
+			"    at async index.js:1094:42"
+		) == Some(Frame { fn: "", file: "index.js", line: 1094 })
+	}
+
+	case "a message, a native frame and an empty line are not frames" {
+		expect frameOf("Error: look at this (now)") == None
+		expect frameOf("    at new Promise (<anonymous>)") == None
+		expect frameOf("") == None
+	}
+
+	case "the place is the innermost frame in a .bynk file" {
+		let stack = """
+		BynkIntOverflow: Int overflow
+		    at overflowError (../../__bynk_runtime/int.ts:29:13)
+		    at pick (../../../../src/shop/api.bynk:6:3)
+		    at Object.http_GET_boom (../../../../src/shop/api.bynk:12:16)
+		"""
+		expect placeOf(stack) == Some(Frame { fn: "pick", file: "src/shop/api.bynk", line: 6 })
+	}
+
+	case "an unmapped stack has no place" {
+		expect placeOf("Error: x\n    at pick (index.js:1039:10)") == None
+	}
+}

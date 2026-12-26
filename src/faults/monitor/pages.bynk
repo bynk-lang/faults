@@ -1,0 +1,163 @@
+context faults.monitor
+
+uses faults.stack
+uses bynk.html
+
+// The pages. Every value is escaped by `html"…"` for the place it lands in.
+type Shell = {
+	title: String,
+	account: Html,
+	content: Html,
+}
+
+template shell: Shell = "embeds/page.html"
+
+fn signedInPage(title: String, content: Html) -> Html {
+	shell.fill(
+		Shell {
+			title: "\(title) · Bynk Faults",
+			account: html"<form method=\"post\" action=\"/sign-out\"><button class=\"quiet\">Sign out</button></form>",
+			content: content,
+		}
+	)
+}
+
+---
+The sign-in form. `fault` is the fault the visitor asked for, `0` for none: an
+email links to one, and signing in goes on to it.
+---
+fn signInPage(refused: Bool, fault: Int) -> Html {
+	let problem = if refused {
+		html"<p role=\"alert\"><strong>That isn't the access key.</strong> It is the <code>ACCESS_KEY</code> secret of this Worker.</p>"
+	} else {
+		Html.empty()
+	}
+	shell.fill(Shell {
+		title: "Sign in · Bynk Faults",
+		account: Html.empty(),
+		content: html"""
+		<h1>Sign in</h1>
+		\(problem)
+		<form method="post" action="/sign-in">
+			<input type="hidden" name="fault" value="\(fault)">
+			<label for="key">Access key</label>
+			<input id="key" name="key" type="password" autocomplete="current-password" required>
+			<button>Sign in</button>
+		</form>
+		""",
+	})
+}
+
+---
+How long ago something happened, in words.
+---
+fn ago(then: Int, now: Int) -> String {
+	let minutes = (now - then) / 60000
+	if minutes < 1 {
+		"just now"
+	} else if minutes < 60 {
+		"\(minutes) min ago"
+	} else if minutes < 2880 { "\(minutes / 60) h ago" } else { "\(minutes / 1440) days ago" }
+}
+
+fn times(n: Int) -> String {
+	if n == 1 { "once" } else { "\(n) times" }
+}
+
+---
+The handler a fault happened in, with its context, or `""` when not known.
+---
+fn handlerOf(f: Fault) -> String {
+	"\(f.context) \(f.handler)".trim()
+}
+
+fn faultRow(f: Fault, now: Int) -> Html {
+	let handler = if handlerOf(f) == "" { "" } else { " in \(handlerOf(f))" }
+	let returned = if f.open == 1 && f.fixedAt.isSome() {
+		html"<strong>Returned.</strong> "
+	} else {
+		Html.empty()
+	}
+	html"""
+	<li>
+		<a href="/faults/\(f.id)">\(f.kind)</a>
+		<span class="count">\(times(f.sightings))</span>
+		<span class="where soft">\(returned)<code>\(whereOf(f))</code>\(handler), \(ago(f.lastSeen, now))</span>
+	</li>
+	"""
+}
+
+fn faultList(faults: List[Fault], now: Int) -> Html {
+	html"<ul class=\"faults\">\(Html.join(faults.map((f) => faultRow(f, now))))</ul>"
+}
+
+fn listPage(faults: List[Fault], now: Int) -> Html {
+	let open = faults.filter((f) => f.open == 1)
+	let fixed = faults.filter((f) => f.open == 0)
+	let first = if open.isEmpty() {
+		html"<h1>No open faults</h1><p class=\"soft\">New ones appear here, and an email is sent for each.</p>"
+	} else {
+		let title = if open.length() == 1 { "1 open fault" } else { "\(open.length()) open faults" }
+		html"<h1>\(title)</h1>\(faultList(open, now))"
+	}
+	let second = if fixed.isEmpty() {
+		Html.empty()
+	} else {
+		html"<h2>Marked fixed</h2>\(faultList(fixed, now))"
+	}
+	signedInPage("Faults", html"\(first)\(second)")
+}
+
+fn frameRow(f: Frame) -> Html {
+	let name = if f.fn == "" { Html.empty() } else { html" <span class=\"soft\">\(f.fn)</span>" }
+	html"<li><code>\(f.file):\(f.line)</code>\(name)</li>"
+}
+
+---
+The stack: the frames in `.bynk` files, and the whole text folded away.
+---
+fn stackPart(stack: String) -> Html {
+	let own = framesOf(stack).filter((f) => inBynk(f))
+	if stack == "" {
+		html"<p class=\"soft\">Cloudflare sent no stack for this fault.</p>"
+	} else {
+		let list = if own.isEmpty() {
+			html"<p class=\"soft\">No frame names a <code>.bynk</code> line. Check that the Worker was deployed with its source maps.</p>"
+		} else {
+			html"<ol class=\"stack\">\(Html.join(own.map((f) => frameRow(f))))</ol>"
+		}
+		html"\(list)<details><summary>Whole stack</summary><pre>\(stack)</pre></details>"
+	}
+}
+
+fn faultPage(f: Fault, now: Int) -> Html {
+	let handler = if handlerOf(f) == "" { "Not known" } else { handlerOf(f) }
+	let state = if f.open == 1 {
+		html"<form method=\"post\" action=\"/faults/\(f.id)/fixed\"><button>Mark as fixed</button></form>"
+	} else {
+		html"<p class=\"soft\">Marked fixed. It opens again if it happens again.</p>"
+	}
+	signedInPage(
+		f.kind,
+		html"""
+		<h1>\(f.kind)</h1>
+		<pre>\(f.message)</pre>
+		<h2>Where</h2>
+		\(stackPart(f.stack))
+		<h2>Details</h2>
+		<dl>
+			<dt>Handler</dt><dd>\(handler)</dd>
+			<dt>Worker</dt><dd>\(f.worker)</dd>
+			<dt>Seen</dt><dd>\(times(f.sightings))</dd>
+			<dt>First</dt><dd>\(ago(f.firstSeen, now))</dd>
+			<dt>Latest</dt><dd>\(ago(f.lastSeen, now))</dd>
+			<dt>Version</dt><dd>\(f.version.getOrElse("Not known"))</dd>
+		</dl>
+		\(state)
+		"""
+	)
+}
+
+fn problemPage(title: String, detail: String) -> Html {
+	signedInPage(title, html"<h1>\(title)</h1><p>\(detail)</p><p><a href=\"/\">All faults</a></p>")
+}

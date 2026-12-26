@@ -1,0 +1,22 @@
+suite faults.monitor as system {
+	env {
+		ACCESS_KEY = "a-long-enough-access-key"
+	}
+
+	case "the key signs in through the real form" {
+		let r <- web.POST("/sign-in", SignIn { key: "a-long-enough-access-key" }) by Visitor
+		expect r is SeeOther(_)
+	}
+
+	case "marking a fault fixed needs a sign-in" {
+		let r <- web.POST("/faults/:id/fixed", 1) by Nobody
+		expect r is Rejected(Unauthorized)
+		let forged <- web.POST("/faults/:id/fixed", 1) by Forged
+		expect forged is Rejected(Unauthorized)
+	}
+
+	case "a signed-in owner sees the list" {
+		let r <- web.GET("/") by Owner("owner")
+		expect r is Raw(_, _)
+	}
+}

@@ -1,0 +1,149 @@
+context faults.monitor
+
+uses bynk.html
+consumes bynk { Clock, Logger, Secret, Secrets }
+consumes bynk.crypto { Crypto, Digest }
+
+// The site, for the one person or team that holds the access key.
+type Holder = String where NonEmpty && MaxLength(16)
+
+actor Owner { auth = SignedCookie(secret = "SESSION_KEY", ttl = 7.days), identity = Holder }
+
+type SignIn = {
+	key: String,
+	fault: Int = 0,
+}
+
+---
+The fewest characters an access key may have. The sign-in form has no limit
+on guesses, so a key has to be too long to guess.
+---
+const MinKeyLength: Int = 24
+
+---
+Whether `attempt` is the access key, `kept`. No key set, or a short one, lets no one in.
+---
+fn isAccessKey(attempt: String, kept: Option[Secret]) -> Effect[Bool] given Crypto, Logger {
+	match kept {
+		None => {
+			let _ <- Logger.error("ACCESS_KEY is not set, so no one can sign in")
+			false
+		},
+		Some(secret) => if secret.reveal().length() < MinKeyLength {
+			let _ <- Logger.error("ACCESS_KEY is shorter than 24 characters, so no one can sign in")
+			false
+		} else {
+			let expected <- Crypto.digest(Sha256, Bytes.fromUtf8(secret.reveal()))
+			let actual <- Crypto.digest(Sha256, Bytes.fromUtf8(attempt))
+			Crypto.equal(expected, actual)
+		},
+	}
+}
+
+service web from http {
+	security {
+		csp: computed,
+	}
+
+	on GET("/") () -> Effect[HttpResult[()]] by who: Owner | Visitor given Clock, Store {
+		match who {
+			Visitor => Page(signInPage(false, 0)),
+			Owner(_) => {
+				let now <- Clock.now()
+				let rows <- Store.select[Fault](
+					sql"FROM faults ORDER BY open DESC, lastSeen DESC LIMIT 200"
+				)
+				match rows {
+					Ok(faults) => Page(listPage(faults, now.toEpochMillis())),
+					Err(_) => PageError(
+						ServerError,
+						problemPage(
+							"The faults did not load",
+							"The database did not answer. Try again in a minute."
+						)
+					),
+				}
+			},
+		}
+	}
+
+	@form
+	on POST("/sign-in") (body: SignIn)
+		-> Effect[HttpResult[()]]
+		by v: Visitor
+		given Clock, Crypto, Logger, Secrets
+	{
+		// Read here, not in the function, so that the deploy plan lists the secret.
+		let kept <- Secrets.get("ACCESS_KEY")
+		let known <- isAccessKey(body.key, kept)
+		if known {
+			let cookie <- Owner.issue("owner")
+			SeeOther(if body.fault > 0 { "/faults/\(body.fault)" } else { "/" }).withCookie(cookie)
+		} else {
+			PageError(Forbidden, signInPage(true, body.fault))
+		}
+	}
+
+	on POST("/sign-out") () -> Effect[HttpResult[()]] by o: Owner {
+		SeeOther("/").withCookie(Owner.expire())
+	}
+
+	on GET("/faults/:id") (id: Int)
+		-> Effect[HttpResult[()]]
+		by who: Owner | Visitor
+		given Clock, Store
+	{
+		match who {
+			Visitor => Page(signInPage(false, id)),
+			Owner(_) => {
+				let now <- Clock.now()
+				let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
+				match row {
+					Ok(Some(fault)) => Page(faultPage(fault, now.toEpochMillis())),
+					Ok(None) => PageError(
+						NotFound,
+						problemPage(
+							"No such fault",
+							"Faults are forgotten 90 days after they were last seen."
+						)
+					),
+					Err(_) => PageError(
+						ServerError,
+						problemPage(
+							"The fault did not load",
+							"The database did not answer. Try again in a minute."
+						)
+					),
+				}
+			},
+		}
+	}
+
+	on POST("/faults/:id/fixed") (id: Int)
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Clock, Store
+	{
+		let now <- Clock.now()
+		let done <- Store.run(markFixedSql(id, now))
+		match done {
+			Ok(_) => SeeOther("/"),
+			Err(_) => PageError(
+				ServerError,
+				problemPage("Not marked", "The database did not answer. Try again in a minute.")
+			),
+		}
+	}
+}
+
+service housekeeping from cron {
+	// Faults, with whatever their messages hold, are kept for 90 days.
+	on schedule("17 3 * * *") () -> Effect[Result[(), String]] given Clock, Store {
+		let now <- Clock.now()
+		let gone <- Store.run(forgetSql(now - 90.days))
+		match gone {
+			Ok(_) => Ok(()),
+			Err(_) => Err("old faults were not deleted"),
+		}
+	}
+}

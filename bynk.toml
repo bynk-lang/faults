@@ -1,0 +1,25 @@
+# Bynk Faults: collects the faults of a project's Workers and shows each one at
+# its `.bynk` line. Runs in the same Cloudflare account as the Workers it watches.
+[project]
+name = "faults"
+version = "0.1.0"
+
+[unstable]
+allow = ["bynk.tail", "bynk.html.typed", "bynk.sql.typed", "bynk.crypto", "bynk.cloudflare.Email"]
+
+[build]
+target = "workers"
+
+# A watched project names this Worker as `foreign("bynk-faults")`.
+[deploy.workers.bynk-faults]
+contexts = ["faults.monitor"]
+name = "bynk-faults"
+
+# Set these for your own account before you deploy.
+[env.default.vars]
+# Who gets the emails.
+ALERT_TO = "you@example.com"
+# Who they come from: an address on a domain with Email Sending enabled.
+ALERT_FROM = "faults@example.com"
+# Where this Worker is served, for the links in the emails.
+SITE_URL = "https://faults.example.com"

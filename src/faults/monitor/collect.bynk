@@ -1,0 +1,142 @@
+context faults.monitor
+
+uses faults.stack
+consumes bynk { Clock, Logger }
+consumes bynk.cloudflare { TraceEvent, TraceOutcome, TraceException, TraceLog, TraceLevel }
+
+// Turning what Cloudflare reports about a Worker's run into sightings of faults.
+---
+One fault seen in one run of a watched Worker.
+---
+type Sighting = {
+	worker: String,
+	context: String,
+	handler: String,
+	kind: String,
+	file: String,
+	fn: String,
+	line: Option[Int],
+	message: String,
+	stack: String,
+	version: Option[String],
+	at: Instant,
+}
+
+---
+What names the handler in the line Bynk logs beside a fault.
+---
+type Origin = {
+	context: String,
+	handler: String,
+}
+
+---
+The context and handler from a logged line: `shop.api GET /orders/:id faulted …`,
+which gives the declared route and never the request's own path, or
+`queue orders threw …`, which names no context.
+---
+fn originOf(message: String) -> Option[Origin] {
+	match message.indexOf(" faulted") {
+		Some(end) => {
+			let head = message.slice(0, end)
+			head.indexOf(" ").map((space) => Origin {
+				context: head.slice(0, space),
+				handler: head.slice(space + 1, head.length()),
+			})
+		},
+		None => if message.startsWith("queue ") {
+			message.indexOf(" threw").map((end) => Origin {
+				context: "",
+				handler: message.slice(0, end),
+			})
+		} else {
+			None
+		},
+	}
+}
+
+---
+The origin of one exception: the logged fault that repeats its message, or the
+run's only logged fault, or nothing.
+---
+fn originFor(e: TraceException, logs: List[TraceLog]) -> Origin {
+	let errors = logs.filter((l) => l.level == LevelError)
+	let same = errors.filter((l) => l.message.contains(e.message)).filterMap((l) => originOf(
+		l.message
+	))
+	let all = errors.filterMap((l) => originOf(l.message))
+	let nowhere = Origin {
+		context: "",
+		handler: "",
+	}
+	match same.first() {
+		Some(o) => o,
+		None => if all.length() == 1 { all.firstOrElse(nowhere) } else { nowhere },
+	}
+}
+
+---
+A limit that ended a run with no exception to report, as a kind and a message.
+---
+fn limitOf(outcome: TraceOutcome) -> Option[String] {
+	match outcome {
+		OutcomeExceededCpu => Some("Out of CPU time"),
+		OutcomeExceededMemory => Some("Out of memory"),
+		_ => None,
+	}
+}
+
+---
+The sightings in one run: one per exception, or one for the limit that ended it.
+---
+fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
+	let worker = event.scriptName.getOrElse("unknown")
+	let at = event.at.getOrElse(received)
+	let thrown = event.exceptions.map((e) => {
+		let origin = originFor(e, event.logs)
+		let stack = e.stack.getOrElse("")
+		let place = placeOf(stack)
+		Sighting {
+			worker: worker,
+			context: origin.context,
+			handler: origin.handler,
+			kind: e.name,
+			file: place.map((p) => p.file).getOrElse(""),
+			fn: place.map((p) => p.fn).getOrElse(""),
+			line: place.map((p) => p.line),
+			message: e.message,
+			stack: stack,
+			version: event.version,
+			at: e.at.getOrElse(at),
+		}
+	})
+	match limitOf(event.outcome) {
+		None => thrown,
+		Some(kind) => if thrown.isEmpty() {
+			[
+				Sighting {
+					worker: worker,
+					context: "",
+					handler: "",
+					kind: kind,
+					file: "",
+					fn: "",
+					line: None,
+					message: "Cloudflare stopped the run at its limit.",
+					stack: "",
+					version: event.version,
+					at: at,
+				},
+			]
+		} else {
+			thrown
+		},
+	}
+}
+
+service collect from tail {
+	on trace(events: List[TraceEvent]) -> Effect[()] given Clock, Logger, Store, Alerts {
+		let now <- Clock.now()
+		events.flatMap((e) => sightingsIn(e, now)).forEach((s) => note(s))
+	}
+}

@@ -1,0 +1,78 @@
+context faults.monitor
+
+consumes bynk { Logger }
+consumes bynk.cloudflare { Email, EmailError, EmailMessage }
+
+const AlertTo: String = env(ALERT_TO)
+
+const AlertFrom: String = env(ALERT_FROM)
+
+const SiteUrl: String = env(SITE_URL)
+
+capability Alerts = Email @allowedSenders([AlertFrom]) @allowedRecipients([AlertTo])
+
+---
+Where a fault happened, in a few words: `src/shop.bynk:12`, else its Worker.
+---
+fn whereOf(f: Fault) -> String {
+	match f.line {
+		Some(n) => "\(f.file):\(n)",
+		None => f.worker,
+	}
+}
+
+---
+The email's subject. It leaves out the message, which can hold personal data
+and would show on a locked phone.
+---
+fn alertSubject(f: Fault) -> String {
+	let what = if f.fixedAt.isSome() { "Fault returned" } else { "New fault" }
+	"\(what): \(f.kind) at \(whereOf(f))"
+}
+
+fn alertText(f: Fault) -> String {
+	let opening = if f.fixedAt.isSome() {
+		"A fault that was marked fixed has happened again."
+	} else {
+		"A fault has happened for the first time."
+	}
+	let handler = if f.handler == "" { "not known" } else { "\(f.context) \(f.handler)".trim() }
+	[
+		opening,
+		"",
+		"Kind: \(f.kind)",
+		"Where: \(whereOf(f))",
+		"Handler: \(handler)",
+		"Worker: \(f.worker)",
+		"",
+		"\(SiteUrl)/faults/\(f.id)",
+	].join("\n")
+}
+
+---
+Sends the email for a fault, once for each time it opens. If it could not be
+sent, the next sighting tries again.
+---
+fn tell(f: Fault) -> Effect[()] given Logger, Store, Alerts {
+	let claimed <- Store.run(claimSql(f.id))
+	match claimed {
+		Ok(r) => if r.changes == 1 {
+			let sent <- Alerts.send(EmailMessage {
+				from: "Bynk Faults <\(AlertFrom)>",
+				to: [AlertTo],
+				subject: alertSubject(f),
+				text: Some(alertText(f)),
+			})
+			match sent {
+				Ok(_) => Effect.pure(()),
+				Err(_) => {
+					let _ <- Store.run(unclaimSql(f.id))
+					Logger.error("an alert email was not sent")
+				},
+			}
+		} else {
+			Effect.pure(())
+		},
+		Err(_) => Logger.error("an alert was not claimed"),
+	}
+}
