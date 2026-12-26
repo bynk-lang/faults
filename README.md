@@ -7,7 +7,7 @@ returns.
 It is one Worker with a D1 database, and it runs in your own Cloudflare account.
 Your Workers don't change: Cloudflare hands their failed runs to this one.
 
-**Not released yet.** It needs Bynk 1.2.0, which isn't out, and it has only run locally.
+**Not tried on Cloudflare yet.** It has only run locally.
 
 ## What you need
 
