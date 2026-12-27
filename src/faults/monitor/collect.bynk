@@ -32,17 +32,22 @@ type Origin = {
 
 ---
 The context and handler from a logged line: `shop.api GET /orders/:id faulted …`,
-which gives the declared route and never the request's own path, or
-`queue orders threw …`, which names no context.
+which gives the declared route and never the request's own path. A scheduled
+job's `cron `0 6 * * *` (reports) faulted …` and a queue's
+`queue orders threw …` name no context.
 ---
 fn originOf(message: String) -> Option[Origin] {
 	match message.indexOf(" faulted") {
 		Some(end) => {
 			let head = message.slice(0, end)
-			head.indexOf(" ").map((space) => Origin {
-				context: head.slice(0, space),
-				handler: head.slice(space + 1, head.length()),
-			})
+			if head.startsWith("cron ") {
+				Some(Origin { context: "", handler: head })
+			} else {
+				head.indexOf(" ").map((space) => Origin {
+					context: head.slice(0, space),
+					handler: head.slice(space + 1, head.length()),
+				})
+			}
 		},
 		None => if message.startsWith("queue ") {
 			message.indexOf(" threw").map((end) => Origin {
@@ -52,6 +57,21 @@ fn originOf(message: String) -> Option[Origin] {
 		} else {
 			None
 		},
+	}
+}
+
+---
+The scheduled job that ended in an `Err`. Bynk reports one as an exception that
+says `cron `0 6 * * *` (reports) returned String`, with no line of the job's own.
+---
+fn failedJobOf(message: String) -> Option[Origin] {
+	if message.startsWith("cron ") {
+		message.indexOf(" returned ").map((end) => Origin {
+			context: "",
+			handler: message.slice(0, end),
+		})
+	} else {
+		None
 	}
 }
 
@@ -93,14 +113,15 @@ fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 	let worker = event.scriptName.getOrElse("unknown")
 	let at = event.at.getOrElse(received)
 	let thrown = event.exceptions.map((e) => {
-		let origin = originFor(e, event.logs)
+		let job = failedJobOf(e.message)
+		let origin = job.getOrElse(originFor(e, event.logs))
 		let stack = e.stack.getOrElse("")
 		let place = placeOf(stack)
 		Sighting {
 			worker: worker,
 			context: origin.context,
 			handler: origin.handler,
-			kind: e.name,
+			kind: if job.isSome() { "Job returned an error" } else { e.name },
 			file: place.map((p) => p.file).getOrElse(""),
 			fn: place.map((p) => p.fn).getOrElse(""),
 			line: place.map((p) => p.line),

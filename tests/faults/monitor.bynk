@@ -95,6 +95,40 @@ suite faults.monitor {
 		expect faults.map((f) => whereOf(f)) == ["shop-api"]
 	}
 
+	fn failedJob(job: String) -> TraceEvent {
+		TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			exceptions: [
+				TraceException {
+					name: "Error",
+					message: "\(job) returned String",
+					stack: Some("Error: \(job) returned String\n    at index.js:1:1"),
+				},
+			],
+		}
+	}
+
+	case "scheduled jobs that end in an error are separate faults, each named" {
+		let _ <- collect.trace([
+			failedJob("cron `0 6 * * *` (reports)"),
+			failedJob("cron `0 * * * *` (reminders)"),
+			failedJob("cron `0 6 * * *` (reports)"),
+		])
+		let faults <- all()
+		expect faults.map(
+			(f) => handlerOf(f)
+		) == ["cron `0 6 * * *` (reports)", "cron `0 * * * *` (reminders)"]
+		expect faults.map((f) => f.kind) == ["Job returned an error", "Job returned an error"]
+		expect faults.map((f) => f.sightings) == [2, 1]
+	}
+
+	case "a scheduled job that threw is named, with no context" {
+		expect originOf(
+			"cron `0 6 * * *` (reports) faulted Error: x"
+		) == Some(Origin { context: "", handler: "cron `0 6 * * *` (reports)" })
+	}
+
 	case "a run that went well stores nothing" {
 		let _ <- collect.trace([TraceEvent { outcome: OutcomeOk, status: Some(200) }])
 		let faults <- all()
