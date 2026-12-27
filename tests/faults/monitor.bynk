@@ -140,9 +140,10 @@ suite faults.monitor {
 		expect faults.map(
 			(f) => handlerOf(f)
 		) == ["cron `0 6 * * *` (orders)", "cron `0 6 * * *` (stock)"]
+		expect faults.map((f) => f.kind) == ["Job returned an error", "Job returned an error"]
 		expect faults.map((f) => f.sightings) == [2, 1]
 		expect Alerts.send called 2 times
-		expect Alerts.send called with message.subject == "New fault: Error at shop-api, cron `0 6 * * *` (stock)"
+		expect Alerts.send called with message.subject == "New fault: Job returned an error at shop-api, cron `0 6 * * *` (stock)"
 	}
 
 	case "a scheduled job that threw is named from its logged line" {

@@ -127,7 +127,7 @@ fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 			worker: worker,
 			context: origin.context,
 			handler: origin.handler,
-			kind: e.name,
+			kind: if cronOf(e.message).isSome() { "Job returned an error" } else { e.name },
 			file: place.map((p) => p.file).getOrElse(""),
 			fn: place.map((p) => p.fn).getOrElse(""),
 			line: place.map((p) => p.line),

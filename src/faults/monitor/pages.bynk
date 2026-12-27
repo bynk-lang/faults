@@ -131,7 +131,7 @@ fn stackPart(stack: String) -> Html {
 		html"<p class=\"soft\">Cloudflare sent no stack for this fault.</p>"
 	} else {
 		let list = if own.isEmpty() {
-			html"<p class=\"soft\">No frame names a <code>.bynk</code> line. Check that the Worker was deployed with its source maps.</p>"
+			html"<p class=\"soft\">No frame names a <code>.bynk</code> line. A job that returned an error has none. For any other fault, check that the Worker was deployed with its source maps.</p>"
 		} else {
 			html"<ol class=\"stack\">\(Html.join(own.map((f) => frameRow(f))))</ol>"
 		}
