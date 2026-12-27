@@ -10,7 +10,24 @@ const AlertFrom: String = env(ALERT_FROM)
 
 const SiteUrl: String = env(SITE_URL)
 
+const SiteName: String = env(SITE_NAME, "")
+
 capability Alerts = Email @allowedSenders([AlertFrom]) @allowedRecipients([AlertTo])
+
+---
+What a copy of Bynk Faults is called: its name, or the host of its address.
+---
+fn labelOf(name: String, url: String) -> String {
+	if name.trim() == "" {
+		url.replaceRegex("^https?://", "").replaceRegex("/.*$", "")
+	} else {
+		name
+	}
+}
+
+fn siteLabel() -> String {
+	labelOf(SiteName, SiteUrl)
+}
 
 ---
 Where a fault happened, in a few words: `src/shop.bynk:12`, else its Worker.
@@ -29,7 +46,7 @@ and would show on a locked phone. A fault with no line names its handler.
 fn alertSubject(f: Fault) -> String {
 	let what = if f.fixedAt.isSome() { "Fault returned" } else { "New fault" }
 	let handler = if f.line == None && f.handler != "" { ", \(alertHandler(f))" } else { "" }
-	"\(what): \(f.kind) at \(whereOf(f))\(handler)"
+	"[\(siteLabel())] \(what): \(f.kind) at \(whereOf(f))\(handler)"
 }
 
 fn alertOpening(f: Fault) -> String {
@@ -59,6 +76,7 @@ fn alertText(f: Fault) -> String {
 
 type AlertMail = {
 	title: String,
+	site: String,
 	opening: String,
 	kind: String,
 	place: String,
@@ -76,6 +94,7 @@ text, it leaves out the fault's message.
 fn alertHtml(f: Fault) -> Option[String] {
 	Href.of("\(SiteUrl)/faults/\(f.id)").map((link) => alertMail.fill(AlertMail {
 		title: alertSubject(f),
+		site: siteLabel(),
 		opening: alertOpening(f),
 		kind: f.kind,
 		place: whereOf(f),
