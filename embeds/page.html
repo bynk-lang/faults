@@ -1,51 +1,34 @@
 <!doctype html>
-<html lang="en">
+<html lang="en-GB">
 <head>
 	<meta charset="utf-8">
 	<meta name="viewport" content="width=device-width, initial-scale=1">
-	<meta name="color-scheme" content="light dark">
+	<meta name="color-scheme" content="dark light">
+	<meta name="robots" content="noindex">
 	<title>\(title)</title>
-	<style>
-		:root { --ink: #1b2421; --soft: #55625c; --line: #d5ddd8; --paper: #ffffff; --panel: #f4f7f5; --accent: #0b6b5c; --on-accent: #ffffff; }
-		@media (prefers-color-scheme: dark) {
-			:root { --ink: #e8efe9; --soft: #a3b1aa; --line: #34423d; --paper: #141c1a; --panel: #1d2825; --accent: #3cc4a6; --on-accent: #10201c; }
-		}
-		* { box-sizing: border-box; }
-		body { margin: 0 auto; max-width: 60rem; padding: 1.5rem 1rem 4rem; font: 1rem/1.5 system-ui, sans-serif; color: var(--ink); background: var(--paper); }
-		header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .5rem 1rem; margin-bottom: 2rem; }
-		header a { color: inherit; font-weight: 650; text-decoration: none; }
-		h1 { font-size: 1.5rem; line-height: 1.25; margin: 0 0 .5rem; overflow-wrap: anywhere; }
-		h2 { font-size: 1.1rem; margin: 2rem 0 .5rem; }
-		a { color: var(--accent); }
-		p { margin: 0 0 1rem; }
-		.soft { color: var(--soft); }
-		ul.faults { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
-		ul.faults li { display: grid; grid-template-columns: 1fr auto; gap: .1rem 1rem; padding: .9rem 0; border-bottom: 1px solid var(--line); }
-		ul.faults a { font-weight: 600; overflow-wrap: anywhere; }
-		ul.faults .count { text-align: right; font-variant-numeric: tabular-nums; }
-		ul.faults .where { grid-column: 1 / -1; font-size: .9rem; overflow-wrap: anywhere; }
-		code, pre { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: .9em; }
-		pre { margin: 0; padding: .75rem 1rem; background: var(--panel); border: 1px solid var(--line); border-radius: 6px; white-space: pre-wrap; overflow-wrap: anywhere; }
-		ol.stack { list-style: none; margin: 0 0 1rem; padding: 0; border: 1px solid var(--line); border-radius: 6px; }
-		ol.stack li { padding: .4rem 1rem; overflow-wrap: anywhere; }
-		ol.stack li + li { border-top: 1px solid var(--line); }
-		dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1.25rem; margin: 0 0 1.5rem; }
-		dt { color: var(--soft); }
-		dd { margin: 0; overflow-wrap: anywhere; }
-		button { font: inherit; padding: .5rem 1rem; border: 1px solid var(--accent); border-radius: 6px; background: var(--accent); color: var(--on-accent); cursor: pointer; }
-		button.quiet { background: none; border-color: var(--line); color: inherit; padding: .25rem .75rem; }
-		input { font: inherit; width: 100%; max-width: 26rem; display: block; margin: .25rem 0 1rem; padding: .5rem .75rem; color: inherit; background: var(--paper); border: 1px solid var(--soft); border-radius: 6px; }
-		:focus-visible { outline: 3px solid #f2b134; outline-offset: 2px; }
-		@media (max-width: 30rem) { dl { grid-template-columns: 1fr; gap: 0; } dd { margin-bottom: .6rem; } }
-	</style>
+	<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+	<link rel="stylesheet" href="\(style)">
 </head>
 <body>
-	<header>
-		<a href="/">Bynk Faults</a>
+	<header class="site-header">
+		<a class="wordmark" href="/">
+			<svg viewBox="-2 -2 340 244" aria-hidden="true">
+				<rect class="mark-b" x="0" y="0" width="200" height="144" rx="14"></rect>
+				<rect class="mark-a" x="216" y="0" width="120" height="144" rx="14"></rect>
+				<rect class="mark-i" x="0" y="160" width="120" height="80" rx="14"></rect>
+				<rect class="mark-r" x="136" y="160" width="200" height="80" rx="14"></rect>
+			</svg>
+			<span>Bynk<span class="stop">.</span></span>
+			<span class="product">faults</span>
+		</a>
 		\(account)
 	</header>
 	<main>
 		\(content)
 	</main>
+	<footer class="site-footer">
+		<a href="https://bynk-lang.org/">Bynk docs</a>
+		<span>Bynk is MIT or Apache-2.0.</span>
+	</footer>
 </body>
 </html>
