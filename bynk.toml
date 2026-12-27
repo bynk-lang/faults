@@ -23,3 +23,9 @@ ALERT_TO = "you@example.com"
 ALERT_FROM = "faults@example.com"
 # Where this Worker is served, for the links in the emails.
 SITE_URL = "https://faults.example.com"
+# What this copy watches, such as "Shop staging". Shown on every page and at the
+# start of each email's subject. Empty shows the address in SITE_URL.
+SITE_NAME = ""
+# The Cloudflare account's id, so that a fault can link straight to its Worker.
+# Empty makes Cloudflare ask which account first.
+ACCOUNT_ID = ""

@@ -6,6 +6,7 @@ uses bynk.html
 // The pages. Every value is escaped by `html"…"` for the place it lands in.
 type Shell = {
 	title: String,
+	site: String,
 	account: Html,
 	content: Html,
 }
@@ -21,10 +22,17 @@ asset sans = "assets/fonts/InstrumentSans.woff2" at "/fonts/InstrumentSans.woff2
 
 asset mono = "assets/fonts/JetBrainsMono.woff2" at "/fonts/JetBrainsMono.woff2"
 
+const AccountId: String = env(ACCOUNT_ID, "")
+
+fn backLink() -> Html {
+	html"<nav class=\"back\"><a href=\"/\"><span aria-hidden=\"true\">←</span> All faults</a></nav>"
+}
+
 fn signedInPage(title: String, content: Html) -> Html {
 	shell.fill(
 		Shell {
-			title: "\(title) · Bynk Faults",
+			title: "\(title) · \(siteLabel()) · Bynk Faults",
+			site: siteLabel(),
 			account: html"<form method=\"post\" action=\"/sign-out\"><button class=\"quiet\">Sign out</button></form>",
 			content: content,
 		}
@@ -42,7 +50,8 @@ fn signInPage(refused: Bool, fault: Int) -> Html {
 		Html.empty()
 	}
 	shell.fill(Shell {
-		title: "Sign in · Bynk Faults",
+		title: "Sign in · \(siteLabel()) · Bynk Faults",
+		site: siteLabel(),
 		account: Html.empty(),
 		content: html"""
 		<h1>Sign in</h1>
@@ -123,6 +132,47 @@ fn frameRow(f: Frame) -> Html {
 }
 
 ---
+One line of the whole stack: a frame in a `.bynk` file stands out, a frame in
+generated code or a library is dimmed, and the message is left as it is.
+---
+fn stackLine(line: String) -> Html {
+	match frameOf(line) {
+		Some(f) => if inBynk(f) {
+			html"<mark>\(line)</mark>\n"
+		} else {
+			html"<span class=\"soft\">\(line)</span>\n"
+		},
+		None => html"\(line)\n",
+	}
+}
+
+---
+A Worker's name, with links to it and to its logs in Cloudflare's dashboard.
+With no account id, Cloudflare asks for the account and then goes on to it.
+---
+fn workerPart(account: String, worker: String) -> Html {
+	if worker == "unknown" {
+		html"Not known"
+	} else if account == "" {
+		html"""
+		\(worker)
+		<span class="links">
+			<a href="https://dash.cloudflare.com/?to=/:account/workers/services/view/\(worker)/production">Open in Cloudflare</a>
+			<a href="https://dash.cloudflare.com/?to=/:account/workers/services/view/\(worker)/production/observability/logs">Logs</a>
+		</span>
+		"""
+	} else {
+		html"""
+		\(worker)
+		<span class="links">
+			<a href="https://dash.cloudflare.com/\(account)/workers/services/view/\(worker)/production">Open in Cloudflare</a>
+			<a href="https://dash.cloudflare.com/\(account)/workers/services/view/\(worker)/production/observability/logs">Logs</a>
+		</span>
+		"""
+	}
+}
+
+---
 The stack: the frames in `.bynk` files, and the whole text folded away.
 ---
 fn stackPart(stack: String) -> Html {
@@ -135,7 +185,12 @@ fn stackPart(stack: String) -> Html {
 		} else {
 			html"<ol class=\"stack\">\(Html.join(own.map((f) => frameRow(f))))</ol>"
 		}
-		html"\(list)<details><summary>Whole stack</summary><pre>\(stack)</pre></details>"
+		let whole = Html.join(stack.lines().map((l) => stackLine(l)))
+		if own.isEmpty() {
+			html"\(list)<details open><summary>Whole stack</summary><pre>\(whole)</pre></details>"
+		} else {
+			html"\(list)<details><summary>Whole stack</summary><p class=\"soft\">The highlighted lines are in <code>.bynk</code> files.</p><pre>\(whole)</pre></details>"
+		}
 	}
 }
 
@@ -149,6 +204,7 @@ fn faultPage(f: Fault, now: Int) -> Html {
 	signedInPage(
 		f.kind,
 		html"""
+		\(backLink())
 		<h1 class="name">\(f.kind)</h1>
 		<pre>\(f.message)</pre>
 		<h2>Where</h2>
@@ -156,7 +212,7 @@ fn faultPage(f: Fault, now: Int) -> Html {
 		<h2>Details</h2>
 		<dl>
 			<dt>Handler</dt><dd>\(handler)</dd>
-			<dt>Worker</dt><dd>\(f.worker)</dd>
+			<dt>Worker</dt><dd>\(workerPart(AccountId, f.worker))</dd>
 			<dt>Seen</dt><dd>\(times(f.sightings))</dd>
 			<dt>First</dt><dd>\(ago(f.firstSeen, now))</dd>
 			<dt>Latest</dt><dd>\(ago(f.lastSeen, now))</dd>
@@ -168,5 +224,5 @@ fn faultPage(f: Fault, now: Int) -> Html {
 }
 
 fn problemPage(title: String, detail: String) -> Html {
-	signedInPage(title, html"<h1>\(title)</h1><p>\(detail)</p><p><a href=\"/\">All faults</a></p>")
+	signedInPage(title, html"\(backLink())<h1>\(title)</h1><p>\(detail)</p>")
 }

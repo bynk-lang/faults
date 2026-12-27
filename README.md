@@ -21,7 +21,9 @@ Worker's fault at the right `.bynk` line and emailed it.
 ## Set it up
 
 1. In `bynk.toml`, set `ALERT_TO`, `ALERT_FROM` and `SITE_URL` under
-   `[env.default.vars]`.
+   `[env.default.vars]`. Set `SITE_NAME` too if you run more than one copy: every page
+   and email shows it. `ACCOUNT_ID` lets a fault link straight to its Worker in
+   Cloudflare.
 2. Run `bynk deploy .`. It creates the database and makes the `SESSION_KEY` secret.
 3. Choose an access key of 24 characters or more, and store it:
 

@@ -51,7 +51,7 @@ suite faults.monitor {
 		expect faults.map((f) => whereOf(f)) == ["src/shop/api.bynk:6"]
 		expect faults.map((f) => f.version) == [Some("v-6")]
 		expect Alerts.send called once
-		expect Alerts.send called with message.subject == "New fault: Error at src/shop/api.bynk:6"
+		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Error at src/shop/api.bynk:6"
 	}
 
 	case "the same fault on a moved line is counted, not listed again" {
@@ -73,7 +73,7 @@ suite faults.monitor {
 		let back <- all()
 		expect back.map((f) => f.open) == [1]
 		expect Alerts.send called 2 times
-		expect Alerts.send called with message.subject == "Fault returned: Error at src/shop/api.bynk:6"
+		expect Alerts.send called with message.subject == "[faults.example.com] Fault returned: Error at src/shop/api.bynk:6"
 	}
 
 	case "an email that could not be sent is tried again at the next sighting" {
@@ -143,7 +143,7 @@ suite faults.monitor {
 		expect faults.map((f) => f.kind) == ["Job returned an error", "Job returned an error"]
 		expect faults.map((f) => f.sightings) == [2, 1]
 		expect Alerts.send called 2 times
-		expect Alerts.send called with message.subject == "New fault: Job returned an error at shop-api, cron `0 6 * * *` (stock)"
+		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Job returned an error at shop-api, cron `0 6 * * *` (stock)"
 	}
 
 	case "a scheduled job that threw is named from its logged line" {
@@ -165,6 +165,40 @@ suite faults.monitor {
 		let pages = faults.map((f) => alertHtml(f).getOrElse(""))
 		expect pages.map((p) => p.contains("src/shop/api.bynk:6")) == [true]
 		expect pages.map((p) => p.contains("/faults/1\"")) == [true]
+	}
+
+	case "a copy is called by its name, or by its address when it has none" {
+		expect labelOf("Shop staging", "https://faults.example.com") == "Shop staging"
+		expect labelOf("", "https://faults.example.com/") == "faults.example.com"
+		let r <- web.GET("/") by Owner("owner")
+		expect markup(r).contains("faults.example.com")
+	}
+
+	case "a fault links to its Worker in Cloudflare" {
+		let known = workerPart("abc123", "shop-api").toString()
+		expect known.contains(
+			"https://dash.cloudflare.com/abc123/workers/services/view/shop-api/production\""
+		)
+		expect known.contains("/shop-api/production/observability/logs\"")
+		expect workerPart("", "shop-api")
+			.toString()
+			.contains(
+				"https://dash.cloudflare.com/?to=/:account/workers/services/view/shop-api/production\""
+			)
+		expect !workerPart("abc123", "unknown").toString().contains("href")
+	}
+
+	case "the whole stack marks its .bynk lines, and is open when it has none" {
+		let mixed = stackPart(
+			"Error: <b>\n    at pick (src/shop/api.bynk:6:3)\n    at run (index.js:1:1)"
+		).toString()
+		expect mixed.contains("<mark>    at pick (src/shop/api.bynk:6:3)</mark>")
+		expect !mixed.contains("<mark>    at run")
+		expect !mixed.contains("<b>")
+		expect !mixed.contains("<details open>")
+		let none = stackPart("Error: x\n    at run (index.js:1:1)").toString()
+		expect !none.contains("<mark>")
+		expect none.contains("<details open>")
 	}
 
 	case "a visitor sees the sign-in form and not the faults" {
