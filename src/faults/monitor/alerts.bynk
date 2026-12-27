@@ -24,11 +24,12 @@ fn whereOf(f: Fault) -> String {
 
 ---
 The email's subject. It leaves out the message, which can hold personal data
-and would show on a locked phone.
+and would show on a locked phone. A fault with no line names its handler.
 ---
 fn alertSubject(f: Fault) -> String {
 	let what = if f.fixedAt.isSome() { "Fault returned" } else { "New fault" }
-	"\(what): \(f.kind) at \(whereOf(f))"
+	let handler = if f.line == None && f.handler != "" { ", \(alertHandler(f))" } else { "" }
+	"\(what): \(f.kind) at \(whereOf(f))\(handler)"
 }
 
 fn alertOpening(f: Fault) -> String {

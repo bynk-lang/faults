@@ -109,6 +109,49 @@ suite faults.monitor {
 		expect originOf("something else") == None
 	}
 
+	fn jobRun(job: String, at: Int) -> TraceEvent {
+		TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			at: Some(Instant.fromEpochMillis(at)),
+			logs: [
+				TraceLog {
+					level: LevelError,
+					message: "shop.api GET /orders/:id faulted trace=0a Error: other",
+				},
+			],
+			exceptions: [
+				TraceException {
+					name: "Error",
+					message: "cron `0 6 * * *` (\(job)) returned String",
+					stack: Some("Error\n    at __bynkCronRun (shop-api.index.ts:85:30)"),
+				},
+			],
+		}
+	}
+
+	case "scheduled jobs that answer Err are named, and different jobs are kept apart" {
+		let _ <- collect.trace([
+			jobRun("orders", 1000),
+			jobRun("stock", 2000),
+			jobRun("orders", 3000),
+		])
+		let faults <- all()
+		expect faults.map(
+			(f) => handlerOf(f)
+		) == ["cron `0 6 * * *` (orders)", "cron `0 6 * * *` (stock)"]
+		expect faults.map((f) => f.kind) == ["Job returned an error", "Job returned an error"]
+		expect faults.map((f) => f.sightings) == [2, 1]
+		expect Alerts.send called 2 times
+		expect Alerts.send called with message.subject == "New fault: Job returned an error at shop-api, cron `0 6 * * *` (stock)"
+	}
+
+	case "a scheduled job that threw is named from its logged line" {
+		expect originOf(
+			"cron `*/5 * * * *` (sweeper) faulted Error: boom\n    at index.js:1:1"
+		) == Some(Origin { context: "", handler: "cron `*/5 * * * *` (sweeper)" })
+	}
+
 	case "the email leaves out the fault's message" {
 		let _ <- collect.trace([run(6, 1000)])
 		let faults <- all()

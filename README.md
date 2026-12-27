@@ -48,6 +48,10 @@ Two faults are the same when they share a Worker, a context, a handler, an error
 type, and the `.bynk` file and function they happened in. The line is shown but
 doesn't count, because it moves when you edit the code above it.
 
+A scheduled job that answers `Err` is a fault too, listed under its schedule and
+service. It has no `.bynk` line, and Bynk leaves out the error's text because it
+can hold personal data, so log the reason in the job itself.
+
 A run that Cloudflare stopped for its CPU time or memory is a fault too. It
 has no line, because Cloudflare sends no stack for it.
 

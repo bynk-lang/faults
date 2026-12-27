@@ -33,9 +33,16 @@ type Origin = {
 ---
 The context and handler from a logged line: `shop.api GET /orders/:id faulted …`,
 which gives the declared route and never the request's own path, or
-`queue orders threw …`, which names no context.
+`queue orders threw …`, which names no context, or a scheduled job (`cronOf`).
 ---
 fn originOf(message: String) -> Option[Origin] {
+	match cronOf(message) {
+		Some(job) => Some(job),
+		None => handlerIn(message),
+	}
+}
+
+fn handlerIn(message: String) -> Option[Origin] {
 	match message.indexOf(" faulted") {
 		Some(end) => {
 			let head = message.slice(0, end)
@@ -56,8 +63,28 @@ fn originOf(message: String) -> Option[Origin] {
 }
 
 ---
-The origin of one exception: the logged fault that repeats its message, or the
-run's only logged fault, or nothing.
+The scheduled job named at the start of a text, which gives no context:
+"cron `0 6 * * *` (nightly) returned String", the exception Bynk reports for a job
+that answered `Err`, or "cron `0 6 * * *` (nightly) faulted …", the line it logs
+for one that threw.
+---
+fn cronOf(text: String) -> Option[Origin] {
+	if text.startsWith("cron `") {
+		text.indexOf("` (").andThen((name) => {
+			let rest = text.slice(name, text.length())
+			rest.indexOf(")").map((end) => Origin {
+				context: "",
+				handler: text.slice(0, name + end + 1),
+			})
+		})
+	} else {
+		None
+	}
+}
+
+---
+The origin of one exception: the scheduled job its own message names, the logged
+fault that repeats its message, the run's only logged fault, or nothing.
 ---
 fn originFor(e: TraceException, logs: List[TraceLog]) -> Origin {
 	let errors = logs.filter((l) => l.level == LevelError)
@@ -69,7 +96,7 @@ fn originFor(e: TraceException, logs: List[TraceLog]) -> Origin {
 		context: "",
 		handler: "",
 	}
-	match same.first() {
+	match cronOf(e.message).orElse(() => same.first()) {
 		Some(o) => o,
 		None => if all.length() == 1 { all.firstOrElse(nowhere) } else { nowhere },
 	}
@@ -100,7 +127,7 @@ fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 			worker: worker,
 			context: origin.context,
 			handler: origin.handler,
-			kind: e.name,
+			kind: if cronOf(e.message).isSome() { "Job returned an error" } else { e.name },
 			file: place.map((p) => p.file).getOrElse(""),
 			fn: place.map((p) => p.fn).getOrElse(""),
 			line: place.map((p) => p.line),
