@@ -1,0 +1,19 @@
+# Changelog
+
+What changed in each release of Bynk Faults, newest first. To update your copy, see
+"Look after it" in the [README](README.md).
+
+## Not released yet
+
+The first release will hold everything so far:
+
+- Faults of your Bynk Workers, grouped and shown at their `.bynk` line: exceptions,
+  answers of `500`, failed jobs, refused or unreadable queue messages, and runs that
+  Cloudflare stopped.
+- An email when a fault is new and when a fixed one returns, at most one every five
+  minutes, tried again when it can't be sent.
+- Faults marked as fixed, fixed in the next version, or ignored, each with an undo.
+- The latest 20 sightings of each fault, with their versions and trace ids.
+- A list of the Workers it has heard from, a test fault, and a warning when Bynk Faults
+  itself has trouble.
+- `deploy.sh`, which keeps a copy's settings outside the checkout.

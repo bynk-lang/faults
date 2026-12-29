@@ -21,36 +21,41 @@ Worker's fault at the right `.bynk` line and emailed it.
 
 ## Set it up
 
-1. In `bynk.toml`, set `ALERT_TO`, `ALERT_FROM` and `SITE_URL` under
-   `[env.default.vars]`. Set `SITE_NAME` too if you run more than one copy: every page
-   and email shows it. `ACCOUNT_ID` lets a fault link straight to its Worker in
-   Cloudflare.
-2. Run `bynk deploy .`. It creates the database and makes the `SESSION_KEY` secret.
-3. Choose an access key of 24 characters or more, and store it:
+1. Get the code, and name a folder for your copy's settings. Keep that folder in a
+   repository of your own, not in this one:
 
    ```sh
-   openssl rand -hex 32
-   npx wrangler secret put ACCESS_KEY --name bynk-faults
+   git clone https://github.com/bynk-lang/faults
+   cd faults
+   ./deploy.sh ../my-faults
    ```
 
-   Until it is set, no one can sign in.
-4. Serve it at the `SITE_URL` you chose: in the Cloudflare dashboard, add that
-   domain to the `bynk-faults` Worker. Bynk 1.2.0 doesn't attach a
-   `custom_domains` entry for this Worker
-   ([bynk#5678](https://github.com/bynk-lang/bynk/issues/5678)).
-5. In each project you want to watch, add this to `bynk.toml` and deploy it:
+2. Fill in the `settings` file it made, and run the same command again. It creates the
+   database, deploys the Worker, and shows your access key. Save the key, and
+   commit the `bynk.deploy.lock` it wrote beside `settings`.
+3. In the Cloudflare dashboard, add the domain in `SITE_URL` to the `bynk-faults` Worker
+   (Settings, Domains & Routes). Bynk 1.2.0 can't do that for you
+   ([bynk#5678](https://github.com/bynk-lang/bynk/issues/5678)). To do without a domain
+   of your own, make `SITE_URL` the Worker's `workers.dev` address.
+4. In each project you want to watch, add this to `bynk.toml` and deploy it:
 
    ```toml
    [deploy]
    tail_consumers = ["foreign(\"bynk-faults\")"]
    ```
 
-6. Check it. Sign in and press **Send a test fault**: it is stored, shown and
+5. Check it. Sign in and press **Send a test fault**: it is stored, shown and
    emailed. Then send your Worker a request. The Worker is listed under **Watched
    Workers** within a minute.
 
-`bynk deploy` also creates a rate limiter for the sign-in form. If you deploy from
-CI, deploy once by hand first and commit `bynk.deploy.lock`, as for the database.
+## Look after it
+
+- **Update it** with `git pull` and `./deploy.sh ../my-faults`.
+  [CHANGELOG.md](CHANGELOG.md) says what is new.
+- **See what a deploy would do** by adding `--dry-run`.
+- **Replace the access key** by adding `--new-key`. It signs everyone out.
+- **Deploy from CI** only after a first deploy by hand, with its `bynk.deploy.lock`
+  committed: a build can't keep the ids of what it creates. Add `--yes --locked`.
 
 ## What counts as a fault
 
@@ -112,6 +117,7 @@ The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in
 ```sh
 bynk test .
 bynk fmt --check .
+tests/deploy.sh
 ```
 
 A local run shows lines of generated JavaScript. Cloudflare maps them to `.bynk`
