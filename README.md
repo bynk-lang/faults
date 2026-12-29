@@ -31,7 +31,7 @@ Worker's fault at the right `.bynk` line and emailed it.
    ```
 
 2. Fill in the `settings` file it made, and run the same command again. It creates the
-   database, deploys the Worker, and shows your access key once. Save the key, and
+   database, deploys the Worker, and shows your access key. Save the key, and
    commit the `bynk.deploy.lock` it wrote beside `settings`.
 3. In the Cloudflare dashboard, add the domain in `SITE_URL` to the `bynk-faults` Worker
    (Settings, Domains & Routes). Bynk 1.2.0 can't do that for you

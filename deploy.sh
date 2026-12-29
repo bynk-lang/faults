@@ -102,8 +102,10 @@ keep_lock() {
 }
 trap keep_lock EXIT
 for part in assets embeds migrations src bynk.schema.lock; do cp -R "$here/$part" "$work/"; done
+if [ -f "$lock" ]; then cp "$lock" "$work/bynk.deploy.lock"; fi
+# The lock alone doesn't say so: one that failed halfway has a lock and no access key.
 first=true
-if [ -f "$lock" ]; then first=false; cp "$lock" "$work/bynk.deploy.lock"; fi
+if [ -f "$lock" ] && grep -q '^deployed = true' "$lock"; then first=false; fi
 
 # Each setting replaces its line in bynk.toml. The values were checked above, and go in by
 # environment because awk would read a backslash in a -v value.
@@ -124,7 +126,7 @@ esac
 export CLOUDFLARE_ACCOUNT_ID="$account_id"
 show_key() {
   echo
-  echo "Your access key, to sign in at $site_url. Save it now, it isn't shown again:"
+  echo "Your access key, to sign in at $site_url. Save it, because it can't be read back:"
   echo
   echo "  $1"
   echo
@@ -133,11 +135,13 @@ new_access_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 
 cd "$work"
 if [ "$first" = true ] && [ "$dry_run" = false ]; then
-  # Shown before the deploy, so that one that stops halfway can't lose it.
+  # Shown before the deploy, so that one that stops halfway can't lose it. If it stops
+  # before the key is stored, the next run makes another.
   key=$(new_access_key)
   show_key "$key"
   ACCESS_KEY="$key" bynk deploy . ${options[@]+"${options[@]}"}
-  echo
+  # Again, below everything the deploy printed.
+  show_key "$key"
   if [ "$own_domain" = true ]; then
     echo "Deployed. Next, in the Cloudflare dashboard, add ${site_url#https://} to the bynk-faults"
     echo "Worker as a custom domain. Then sign in there and press \"Send a test fault\"."

@@ -12,7 +12,8 @@ if [ "$1" = --version ]; then echo "bynk ${FAKE_VERSION:-9.0.0}"; exit; fi
 { echo "args: $*"; echo "key: ${ACCESS_KEY:-none}"; echo "account: $CLOUDFLARE_ACCOUNT_ID"; cat bynk.toml; } > "$FAKE_LOG"
 case " $* " in *" --dry-run "*) exit ;; esac
 echo "id" >> bynk.deploy.lock
-exit "${FAKE_EXIT:-0}"
+[ "${FAKE_EXIT:-0}" = 0 ] || exit "$FAKE_EXIT"
+echo "deployed = true" >> bynk.deploy.lock
 SH
 cat > "$tmp/bin/npx" <<'SH'
 #!/usr/bin/env bash
@@ -58,9 +59,11 @@ if grep -q "access key" "$tmp/out"; then fail "a dry run made a key"; fi
 # A deploy that fails halfway keeps what it recorded.
 if FAKE_EXIT=3 run "$copy" --yes; then fail "a failed deploy passed"; fi
 [ "$(cat "$copy/bynk.deploy.lock")" = id ] || fail "a failed deploy lost its lock"
-rm "$copy/bynk.deploy.lock"
+failed_key=$(sed -n 's/^key: //p' "$FAKE_LOG")
 
+# The next run carries on from that lock, and still makes a key.
 run "$copy" --yes || fail "the first deploy"
+grep -qx id "$copy/bynk.deploy.lock" || fail "the deploy after a failed one started again"
 passed "args: deploy . --yes"
 passed 'ALERT_TO = "me@shop.test"'
 passed 'SITE_URL = "https://faults.shop.test"'
@@ -69,12 +72,13 @@ passed 'account: 0123456789abcdef0123456789abcdef'
 passed "workers_dev = false"
 key=$(sed -n 's/^key: //p' "$FAKE_LOG")
 [ "${#key}" = 64 ] || fail "the access key is ${#key} characters"
+[ "$key" != "$failed_key" ] || fail "the access key is the same each time"
 says "$key"
 says "add faults.shop.test"
 
 run "$copy" || fail "an update"
 passed "key: none"
-[ "$(wc -l < "$copy/bynk.deploy.lock" | tr -d ' ')" = 2 ] || fail "an update started from another lock"
+[ "$(grep -cx id "$copy/bynk.deploy.lock")" = 3 ] || fail "an update started from another lock"
 
 run "$copy" --new-key || fail "a new key"
 passed "npx: --yes wrangler secret put ACCESS_KEY --name bynk-faults"
