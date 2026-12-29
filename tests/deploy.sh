@@ -82,7 +82,9 @@ passed "key: none"
 
 run "$copy" --new-key || fail "a new key"
 passed "npx: --yes wrangler secret put ACCESS_KEY --name bynk-faults"
-says "$(tail -1 "$FAKE_LOG")"
+says "$(sed -n '/put ACCESS_KEY/{n;p;}' "$FAKE_LOG")"
+session=$(sed -n '/put SESSION_KEY/{n;p;}' "$FAKE_LOG")
+[[ "$session" =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "the session key is not 32 bytes in base64url"
 
 change SITE_URL "SITE_URL = https://bynk-faults.shop.workers.dev"
 run "$copy" || fail "a workers.dev address"

@@ -53,7 +53,7 @@ Worker's fault at the right `.bynk` line and emailed it.
 - **Update it** with `git pull` and `./deploy.sh ../my-faults`.
   [CHANGELOG.md](CHANGELOG.md) says what is new.
 - **See what a deploy would do** by adding `--dry-run`.
-- **Replace the access key** by adding `--new-key`. Everyone needs the new one to sign in.
+- **Replace the access key** by adding `--new-key`. It signs everyone out.
 - **Deploy from CI** only after a first deploy by hand, with its `bynk.deploy.lock`
   committed: a build can't keep the ids of what it creates. Add `--yes --locked`.
 

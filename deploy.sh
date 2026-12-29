@@ -153,6 +153,9 @@ else
   if [ "$new_key" = true ] && [ "$dry_run" = false ]; then
     key=$(new_access_key)
     printf '%s' "$key" | npx --yes wrangler secret put ACCESS_KEY --name bynk-faults
+    # A cookie outlives the key it was given for, so a new session key signs everyone out.
+    head -c 32 /dev/urandom | base64 | tr '+/' '-_' | tr -d '=\n' \
+      | npx --yes wrangler secret put SESSION_KEY --name bynk-faults
     show_key "$key"
   fi
 fi
