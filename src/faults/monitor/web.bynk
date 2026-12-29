@@ -3,7 +3,7 @@ context faults.monitor
 uses bynk.html
 consumes bynk { Clock, Logger, Secret, Secrets }
 consumes bynk.crypto { Crypto, Digest }
-consumes bynk.cloudflare { RateLimit }
+consumes bynk.cloudflare { RateLimit, Sql }
 
 // The site, for the one person or team that holds the access key.
 type Holder = String where NonEmpty && MaxLength(16)
@@ -46,19 +46,28 @@ fn isAccessKey(attempt: String, kept: Option[Secret]) -> Effect[Bool] given Cryp
 	}
 }
 
+---
+What the list shows: every Worker's faults, or one's.
+---
+type Shown = {
+	worker: String = "",
+}
+
 service web from http {
 	security {
 		csp: computed,
 	}
 
-	on GET("/") () -> Effect[HttpResult[()]] by who: Owner | Visitor given Clock, Store {
+	on GET("/") (query: Shown)
+		-> Effect[HttpResult[()]]
+		by who: Owner | Visitor
+		given Clock, Store
+	{
 		match who {
 			Visitor => Page(signInPage(false, 0)),
 			Owner(_) => {
 				let now <- Clock.now()
-				let rows <- Store.select[Fault](
-					sql"FROM faults ORDER BY open DESC, lastSeen DESC LIMIT 200"
-				)
+				let rows <- Store.select[Fault](shownSql(query.worker))
 				let workers <- Store.select[Watched](watchedSql())
 				let troubles <- Store.select[Trouble](troublesSql(now))
 				match rows {
@@ -66,6 +75,7 @@ service web from http {
 						faults,
 						workers.getOrElse([]),
 						troubles.getOrElse([]),
+						query.worker,
 						now.toEpochMillis()
 					)),
 					Err(_) => PageError(
@@ -113,7 +123,12 @@ service web from http {
 				let now <- Clock.now()
 				let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
 				match row {
-					Ok(Some(fault)) => Page(faultPage(fault, now.toEpochMillis())),
+					Ok(Some(fault)) => {
+						let seen <- Store.select[Seen](
+							sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC"
+						)
+						Page(faultPage(fault, seen.getOrElse([]), now.toEpochMillis()))
+					},
 					Ok(None) => PageError(
 						NotFound,
 						problemPage(
@@ -160,14 +175,38 @@ service web from http {
 		given Clock, Store
 	{
 		let now <- Clock.now()
-		let done <- Store.run(markFixedSql(id, now))
-		match done {
-			Ok(_) => SeeOther("/"),
-			Err(_) => PageError(
-				ServerError,
-				problemPage("Not marked", "The database did not answer. Try again in a minute.")
-			),
-		}
+		change(markFixedSql(id, now), "/")
+	}
+
+	on POST("/faults/:id/fixed-next") (id: Int)
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Clock, Store
+	{
+		let now <- Clock.now()
+		change(markFixedNextSql(id, now), "/")
+	}
+
+	on POST("/faults/:id/ignored") (id: Int) -> Effect[HttpResult[()]] by o: Owner given Store {
+		change(ignoreSql(id), "/")
+	}
+
+	on POST("/faults/:id/open") (id: Int) -> Effect[HttpResult[()]] by o: Owner given Store {
+		change(reopenSql(id), "/faults/\(id)")
+	}
+}
+
+---
+Runs one change to a fault, then goes to `next`.
+---
+fn change(statement: Sql, next: String) -> Effect[HttpResult[()]] given Store {
+	let done <- Store.run(statement)
+	match done {
+		Ok(_) => SeeOther(next),
+		Err(_) => PageError(
+			ServerError,
+			problemPage("Not changed", "The database did not answer. Try again in a minute.")
+		),
 	}
 }
 
@@ -197,6 +236,7 @@ service housekeeping from cron {
 	on schedule("17 3 * * *") () -> Effect[Result[(), String]] given Clock, Store {
 		let now <- Clock.now()
 		let gone <- Store.run(forgetSql(now - 90.days))
+		let _ <- Store.run(forgetSightingsSql())
 		let _ <- Store.run(forgetWorkersSql(now - 90.days))
 		match gone {
 			Ok(_) => Ok(()),

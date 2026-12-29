@@ -16,6 +16,8 @@ template shell: Shell = "embeds/page.html"
 // Bynk's look. The stylesheet names the fonts, so they have fixed paths.
 asset style = "assets/site.css"
 
+asset copyScript = "assets/copy.js"
+
 asset favicon = "assets/favicon.svg" at "/favicon.svg"
 
 asset sans = "assets/fonts/InstrumentSans.woff2" at "/fonts/InstrumentSans.woff2"
@@ -139,7 +141,7 @@ fn troubleList(troubles: List[Trouble], now: Int) -> Html {
 }
 
 fn workerRow(w: Watched, now: Int) -> Html {
-	html"<li><code>\(w.name)</code> <span class=\"soft\">last heard from \(ago(w.lastHeard, now))</span></li>"
+	html"<li><a href=\"/?worker=\(w.name)\"><code>\(w.name)</code></a> <span class=\"soft\">last heard from \(ago(w.lastHeard, now))</span></li>"
 }
 
 ---
@@ -166,11 +168,16 @@ fn workersPart(workers: List[Watched], now: Int) -> Html {
 	}
 }
 
-fn listPage(faults: List[Fault], workers: List[Watched], troubles: List[Trouble], now: Int)
-	-> Html
-{
+fn listPage(
+	faults: List[Fault],
+	workers: List[Watched],
+	troubles: List[Trouble],
+	worker: String,
+	now: Int
+) -> Html {
 	let open = faults.filter((f) => f.open == 1)
-	let fixed = faults.filter((f) => f.open == 0)
+	let fixed = faults.filter((f) => f.open == 0 && f.ignored == 0)
+	let ignored = faults.filter((f) => f.ignored == 1)
 	let first = if open.isEmpty() {
 		html"<h1>No open faults</h1><p class=\"soft\">New ones appear here, and are emailed.</p>"
 	} else {
@@ -182,9 +189,24 @@ fn listPage(faults: List[Fault], workers: List[Watched], troubles: List[Trouble]
 	} else {
 		html"<h2>Marked fixed</h2>\(faultList(fixed, now))"
 	}
+	let third = if ignored.isEmpty() {
+		Html.empty()
+	} else {
+		html"<details class=\"after\"><summary>Ignored (\(ignored.length()))</summary>\(faultList(ignored, now))</details>"
+	}
+	let only = if worker == "" {
+		Html.empty()
+	} else {
+		html"<p>Only faults in <code>\(worker)</code>. <a href=\"/\">Show every Worker's</a></p>"
+	}
+	let more = if faults.length() < ListLimit {
+		Html.empty()
+	} else {
+		html"<p class=\"soft\">These are the latest \(ListLimit), open ones first. There may be more.</p>"
+	}
 	signedInPage(
 		"Faults",
-		html"\(troubleList(troubles, now))\(first)\(second)\(workersPart(workers, now))"
+		html"\(troubleList(troubles, now))\(only)\(first)\(second)\(third)\(more)\(workersPart(workers, now))"
 	)
 }
 
@@ -267,13 +289,97 @@ fn tracePart(trace: Option[String]) -> Html {
 	}
 }
 
-fn faultPage(f: Fault, now: Int) -> Html {
-	let handler = if handlerOf(f) == "" { "Not known" } else { handlerOf(f) }
-	let state = if f.open == 1 {
-		html"<form method=\"post\" action=\"/faults/\(f.id)/fixed\"><button>Mark as fixed</button></form>"
+---
+What can be done with a fault, and what each choice does.
+---
+fn statePart(f: Fault) -> Html {
+	let reopen = html"<form method=\"post\" action=\"/faults/\(f.id)/open\"><button class=\"quiet\">Open it again</button></form>"
+	if f.open == 1 {
+		html"""
+		<div class="choices">
+			<form method="post" action="/faults/\(f.id)/fixed-next"><button>Fixed in the next version</button></form>
+			<form method="post" action="/faults/\(f.id)/fixed"><button class="quiet">Fixed already</button></form>
+			<form method="post" action="/faults/\(f.id)/ignored"><button class="quiet">Ignore</button></form>
+		</div>
+		<p class="soft">A fixed fault opens again, with an email, if it returns. Choose the next version when the fix isn't deployed yet. An ignored fault is counted, and never opens or emails.</p>
+		"""
+	} else if f.ignored == 1 {
+		html"<p>Ignored. It is counted, and never opens or emails.</p>\(reopen)"
+	} else if f.fixedVersion.isSome() {
+		html"<p>Marked as fixed in the version after <code>\(f.fixedVersion.getOrElse(""))</code>. It opens again if it happens in another version.</p>\(reopen)"
 	} else {
-		html"<p class=\"soft\">Marked fixed. It opens again if it happens again.</p>"
+		html"<p>Marked as fixed. It opens again if it happens again.</p>\(reopen)"
 	}
+}
+
+fn seenRow(s: Seen, now: Int) -> Html {
+	html"<tr><td>\(moment(s.at, now))</td><td><code>\(s.version.getOrElse("Not known").slice(0, 9))</code></td><td><code>\(s.trace.getOrElse(""))</code></td></tr>"
+}
+
+---
+The latest sightings, newest first.
+---
+fn seenPart(seen: List[Seen], now: Int) -> Html {
+	if seen.isEmpty() {
+		Html.empty()
+	} else {
+		html"""
+		<h2>Latest sightings</h2>
+		<div class="wide"><table>
+			<thead><tr><th>When</th><th>Version</th><th>Trace</th></tr></thead>
+			<tbody>\(Html.join(seen.map((s) => seenRow(s, now))))</tbody>
+		</table></div>
+		"""
+	}
+}
+
+---
+A fault as text, to give to a coding agent. It leaves out the message and the stack's
+own text, which can hold personal data.
+---
+fn agentText(f: Fault) -> String {
+	let handler = if handlerOf(f) == "" { "not known" } else { handlerOf(f) }
+	let frames = framesOf(f.stack)
+		.filter((x) => inBynk(x))
+		.map((x) => "- \(x.file):\(x.line) \(x.fn)".trim())
+	let place = if frames.isEmpty() {
+		"No .bynk line is known."
+	} else {
+		"Stack, innermost first:\n\(frames.join("\n"))"
+	}
+	[
+		"Find the cause of this fault in a Bynk Worker, and propose a fix.",
+		"",
+		"Kind: \(f.kind)",
+		"Handler: \(handler)",
+		"Worker: \(f.worker), version \(f.version.getOrElse("not known"))",
+		"Seen: \(times(f.sightings)), first \(Instant.fromEpochMillis(f.firstSeen).toIso()), latest \(Instant.fromEpochMillis(f.lastSeen).toIso())",
+		"Trace: \(f.trace.getOrElse("not known"))",
+		"",
+		place,
+	].join("\n")
+}
+
+---
+The text for an agent, with buttons to copy it. They are shown only where the script
+runs; without it, a click selects the whole text.
+---
+fn agentPart(f: Fault) -> Html {
+	html"""
+	<h2>For a coding agent</h2>
+	<pre id="agent" class="all">\(agentText(f))</pre>
+	<pre id="agent-message" hidden>\(agentText(f))\n\nMessage: \(f.message)</pre>
+	<div class="choices after">
+		<button class="quiet" data-copy="agent" hidden>Copy</button>
+		<button class="quiet" data-copy="agent-message" hidden>Copy with the message</button>
+	</div>
+	<p class="soft">The message is left out, because it can hold personal data.</p>
+	<script src="\(copyScript)" defer></script>
+	"""
+}
+
+fn faultPage(f: Fault, seen: List[Seen], now: Int) -> Html {
+	let handler = if handlerOf(f) == "" { "Not known" } else { handlerOf(f) }
 	signedInPage(
 		f.kind,
 		html"""
@@ -291,8 +397,11 @@ fn faultPage(f: Fault, now: Int) -> Html {
 			<dt>Latest</dt><dd>\(moment(f.lastSeen, now))</dd>
 			\(tracePart(f.trace))
 			<dt>Version</dt><dd>\(f.version.getOrElse("Not known"))</dd>
+			<dt>First version</dt><dd>\(f.firstVersion.getOrElse("Not known"))</dd>
 		</dl>
-		\(state)
+		\(statePart(f))
+		\(seenPart(seen, now))
+		\(agentPart(f))
 		"""
 	)
 }

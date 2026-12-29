@@ -95,6 +95,13 @@ mark { padding: .125rem .25rem; margin: 0 -.25rem; color: var(--brand-text); bac
 ul.workers { list-style: none; margin: 0 0 1rem; padding: 0; }
 ul.workers li { padding: .25rem 0; overflow-wrap: anywhere; }
 .trouble { margin: 0 0 1.5rem; padding: .75rem 1rem; background: var(--panel); border: 1px solid var(--danger); border-radius: .5rem; overflow-wrap: anywhere; }
+.choices { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: 1rem; }
+.all { user-select: all; }
+.wide { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: .9375rem; }
+th, td { padding: .5rem 1rem .5rem 0; text-align: left; white-space: nowrap; border-bottom: 1px solid var(--line); }
+th { font-weight: 600; color: var(--ink-muted); }
+[hidden] { display: none; }
 .after { margin-top: 1rem; }
 .links { margin-left: .5rem; }
 .links a + a { margin-left: .5rem; }

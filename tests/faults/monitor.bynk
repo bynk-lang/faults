@@ -93,7 +93,7 @@ suite faults.monitor {
 	case "a refused email is shown on the page, and why" {
 		stub Alerts.send(_) returns Err(SenderNotVerified)
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/") by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("owner")
 		expect markup(r).contains("Alert emails are not being sent.")
 		expect markup(r).contains("ALERT_FROM is not on a domain")
 	}
@@ -102,7 +102,7 @@ suite faults.monitor {
 		let now <- Clock.now()
 		let _ <- Store.run(troubleSql("email", "refused", now))
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/") by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("owner")
 		expect !markup(r).contains("Alert emails are not being sent.")
 	}
 
@@ -193,7 +193,7 @@ suite faults.monitor {
 	case "a copy is called by its name, or by its address when it has none" {
 		expect labelOf("Shop staging", "https://faults.example.com") == "Shop staging"
 		expect labelOf("", "https://faults.example.com/") == "faults.example.com"
-		let r <- web.GET("/") by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("owner")
 		expect markup(r).contains("faults.example.com")
 	}
 
@@ -226,14 +226,14 @@ suite faults.monitor {
 
 	case "a visitor sees the sign-in form and not the faults" {
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/") by Visitor
+		let r <- web.GET("/", Shown {}) by Visitor
 		expect markup(r).contains("Access key")
 		expect !markup(r).contains("shop/api")
 	}
 
 	case "the owner sees the fault at its .bynk line, escaped" {
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/") by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("owner")
 		expect markup(r).contains("src/shop/api.bynk:6")
 		let one <- web.GET("/faults/:id", 1) by Owner("owner")
 		expect markup(one).contains("GET /orders/:id")
@@ -440,7 +440,7 @@ suite faults.monitor {
 	}
 
 	case "a Worker that sent a good run is listed, and no Worker says how to add one" {
-		let empty <- web.GET("/") by Owner("owner")
+		let empty <- web.GET("/", Shown {}) by Owner("owner")
 		expect markup(empty).contains("No Worker has been heard from yet.")
 		expect markup(empty).contains(
 			"tail_consumers = [&quot;foreign(\\&quot;bynk-faults\\&quot;)&quot;]"
@@ -454,9 +454,9 @@ suite faults.monitor {
 			},
 		])
 		advance Clock by 11.minutes
-		let one <- web.GET("/") by Owner("owner")
+		let one <- web.GET("/", Shown {}) by Owner("owner")
 		expect markup(one).contains(
-			"<code>shop-api</code> <span class=\"soft\">last heard from 11 min ago"
+			"<code>shop-api</code></a> <span class=\"soft\">last heard from 11 min ago"
 		)
 	}
 
@@ -469,5 +469,86 @@ suite faults.monitor {
 		expect Alerts.send called 2 times
 		let faults <- all()
 		expect faults.map((f) => f.kind) == ["Test fault"]
+	}
+
+	case "a fault fixed in the next version stays shut for the old one" {
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(markFixedNextSql(1, Instant.fromEpochMillis(5000)))
+		let _ <- collect.trace([run(6, 6000)])
+		let old <- all()
+		expect old.map((f) => f.open) == [0]
+		expect old.map((f) => f.sightings) == [2]
+		let _ <- collect.trace([run(7, 7000)])
+		let new <- all()
+		expect new.map((f) => f.open) == [1]
+		expect new.map((f) => f.firstVersion) == [Some("v-6")]
+	}
+
+	case "an ignored fault is counted, and never opens or emails" {
+		let _ <- collect.trace([run(6, 1000)])
+		let r <- web.POST("/faults/:id/ignored", 1) by Owner("owner")
+		expect r is SeeOther("/")
+		advance Clock by 10.minutes
+		let _ <- collect.trace([run(7, 6000)])
+		let faults <- all()
+		expect faults.map((f) => f.open) == [0]
+		expect faults.map((f) => f.sightings) == [2]
+		expect Alerts.send called once
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("Ignored (1)")
+	}
+
+	case "a fault opened again by hand is as it was, with no email" {
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- web.POST("/faults/:id/fixed", 1) by Owner("owner")
+		let r <- web.POST("/faults/:id/open", 1) by Owner("owner")
+		expect r is SeeOther("/faults/1")
+		advance Clock by 10.minutes
+		let _ <- mailer.schedule("* * * * *")
+		let faults <- all()
+		expect faults.map((f) => f.open) == [1]
+		expect faults.map((f) => f.fixedAt) == [None]
+		expect Alerts.send called once
+	}
+
+	case "the latest 20 sightings are kept" {
+		let runs = List.range(1, 26).map((n) => run(n, n * 1000))
+		let _ <- collect.trace(runs)
+		let rows <- Store.select[Seen](sql"FROM sightings WHERE fault = 1 ORDER BY at DESC")
+		let seen = rows.getOrElse([])
+		expect seen.length() == 20
+		expect seen.first().map((s) => s.at) == Some(25000)
+		expect seen.last().map((s) => s.at) == Some(6000)
+	}
+
+	case "the list can show one Worker's faults" {
+		let _ <- collect.trace([
+			run(6, 1000),
+			TraceEvent {
+				outcome: OutcomeExceededCpu,
+				scriptName: Some("shop-mail"),
+			},
+		])
+		let every <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(every).contains("2 open faults")
+		let one <- web.GET("/", Shown { worker: "shop-mail" }) by Owner("owner")
+		expect markup(one).contains("1 open fault<")
+		expect !markup(one).contains("src/shop/api.bynk")
+	}
+
+	case "the text for an agent names the line and leaves out the message" {
+		let _ <- collect.trace([run(6, 1000)])
+		let faults <- all()
+		expect faults.map((f) => agentText(f).contains("- src/shop/api.bynk:6 pick")) == [true]
+		expect faults.map((f) => agentText(f).contains("boom")) == [false]
+	}
+
+	case "sightings go with their fault" {
+		let _ <- collect.trace([run(6, 1000)])
+		advance Clock by 91.days
+		let r <- housekeeping.schedule("17 3 * * *")
+		expect r == Ok(())
+		let rows <- Store.select[Seen](sql"FROM sightings")
+		expect rows.getOrElse([]).isEmpty()
 	}
 }
