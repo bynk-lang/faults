@@ -74,7 +74,8 @@ key=$(sed -n 's/^key: //p' "$FAKE_LOG")
 [ "${#key}" = 64 ] || fail "the access key is ${#key} characters"
 [ "$key" != "$failed_key" ] || fail "the access key is the same each time"
 says "$key"
-says "add faults.shop.test"
+passed 'custom_domains = ["faults.shop.test"]'
+says "Sign in at https://faults.shop.test"
 
 run "$copy" || fail "an update"
 passed "key: none"
@@ -88,7 +89,7 @@ session=$(sed -n '/put SESSION_KEY/{n;p;}' "$FAKE_LOG")
 
 change SITE_URL "SITE_URL = https://bynk-faults.shop.workers.dev"
 run "$copy" || fail "a workers.dev address"
-if grep -q "workers_dev" "$FAKE_LOG"; then fail "workers.dev was turned off for a copy served there"; fi
+if grep -qE "workers_dev|custom_domains" "$FAKE_LOG"; then fail "a workers.dev copy was given a domain"; fi
 
 [ -z "$(git -C "$root" status --porcelain -- bynk.toml)" ] || fail "the checkout's bynk.toml changed"
 echo "deploy.sh: all passed"

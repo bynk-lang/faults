@@ -16,4 +16,5 @@ The first release will hold everything so far:
 - The latest 20 sightings of each fault, with their versions and trace ids.
 - A list of the Workers it has heard from, a test fault, and a warning when Bynk Faults
   itself has trouble.
-- `deploy.sh`, which keeps a copy's settings outside the checkout.
+- `deploy.sh`, which keeps a copy's settings outside the checkout and serves it on your
+  domain.
