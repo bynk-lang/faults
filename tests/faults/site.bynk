@@ -16,7 +16,7 @@ suite faults.monitor as system {
 	}
 
 	case "a signed-in owner sees the list" {
-		let r <- web.GET("/") by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("owner")
 		expect r is Raw(_, _)
 	}
 

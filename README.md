@@ -73,6 +73,16 @@ refuses is tried again every five minutes until it goes, and the front page says
 For the case where Bynk Faults can't run at all, watch it from outside with
 [Workers Issues](https://developers.cloudflare.com/workers/observability/issues/).
 
+## Working through faults
+
+- **Fixed in the next version** closes a fault whose fix isn't deployed yet. The
+  version it was last seen in can go on failing without opening it again.
+- **Fixed already** closes it now. Any later sighting opens it again.
+- **Ignore** keeps counting a fault, and never opens or emails it.
+
+Each can be undone. A fault's page lists its latest 20 sightings with their versions
+and trace ids, and has a text to copy to a coding agent, with or without the message.
+
 ## How faults are grouped
 
 Two faults are the same when they share a Worker, a context, a handler, an error

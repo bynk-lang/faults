@@ -28,19 +28,23 @@ type Fault = {
 	lastSeen: Int,
 	fixedAt: Option[Int],
 	open: Int,
+	firstVersion: Option[String],
+	ignored: Int,
+	fixedVersion: Option[String],
 }
 
 ---
 Adds a sighting. The first one of a fault makes its row; a later one counts
-on it, and opens it again if it was marked fixed before the sighting.
+on it, and opens it again if it was fixed: not when it is ignored, when this one
+happened before it was marked, or when it comes from the version still without the fix.
 ---
 fn upsertSql(s: Sighting) -> Sql {
 	sql"""
 	INSERT INTO faults (worker, context, handler, kind, file, fn, line, message, stack, version, trace,
-		sightings, firstSeen, lastSeen, fixedAt, open, told)
+		sightings, firstSeen, lastSeen, fixedAt, open, told, firstVersion)
 	VALUES (\(s.worker), \(s.context), \(s.handler), \(s.kind), \(s.file), \(s.fn), \(s.line),
 		\(s.message), \(s.stack), \(s.version), \(s.trace), 1, \(s.at.toEpochMillis()), \(s.at.toEpochMillis()),
-		NULL, 1, 0)
+		NULL, 1, 0, \(s.version))
 	ON CONFLICT (worker, context, handler, kind, file, fn) DO UPDATE SET
 		line = excluded.line,
 		message = excluded.message,
@@ -50,8 +54,48 @@ fn upsertSql(s: Sighting) -> Sql {
 		sightings = sightings + 1,
 		firstSeen = min(firstSeen, excluded.firstSeen),
 		lastSeen = max(lastSeen, excluded.lastSeen),
-		told = CASE WHEN open = 0 AND excluded.lastSeen > fixedAt THEN 0 ELSE told END,
-		open = CASE WHEN open = 0 AND excluded.lastSeen > fixedAt THEN 1 ELSE open END
+		told = CASE WHEN open = 0 AND ignored = 0 AND excluded.lastSeen > fixedAt
+			AND (fixedVersion IS NULL OR excluded.version IS NULL OR excluded.version <> fixedVersion)
+			THEN 0 ELSE told END,
+		open = CASE WHEN open = 0 AND ignored = 0 AND excluded.lastSeen > fixedAt
+			AND (fixedVersion IS NULL OR excluded.version IS NULL OR excluded.version <> fixedVersion)
+			THEN 1 ELSE open END
+	"""
+}
+
+---
+The most faults the list shows, open ones first.
+---
+const ListLimit: Int = 200
+
+fn shownSql(worker: String) -> Sql {
+	sql"""
+	FROM faults
+	WHERE \(worker) = '' OR worker = \(worker)
+	ORDER BY open DESC, lastSeen DESC LIMIT \(ListLimit)
+	"""
+}
+
+---
+One of a fault's latest sightings.
+---
+type Seen = {
+	at: Int,
+	version: Option[String],
+	trace: Option[String],
+}
+
+---
+Keeps a sighting in the slot of the fault's oldest, so that 20 are kept. `upsertSql`
+has counted it, so its slot is new each time.
+---
+fn seenSql(s: Sighting) -> Sql {
+	sql"""
+	INSERT OR REPLACE INTO sightings (fault, slot, at, version, trace)
+	SELECT id, sightings % 20, \(s.at.toEpochMillis()), \(s.version), \(s.trace)
+	FROM faults
+	WHERE worker = \(s.worker) AND context = \(s.context) AND handler = \(s.handler)
+		AND kind = \(s.kind) AND file = \(s.file) AND fn = \(s.fn)
 	"""
 }
 
@@ -149,7 +193,40 @@ fn admit(kind: String, detail: String) -> Effect[()] given Clock, Logger, Store 
 }
 
 fn markFixedSql(id: Int, now: Instant) -> Sql {
-	sql"UPDATE faults SET open = 0, fixedAt = \(now.toEpochMillis()) WHERE id = \(id)"
+	sql"""
+	UPDATE faults SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = NULL
+	WHERE id = \(id)
+	"""
+}
+
+---
+Marks a fault as fixed in the version after the one it was last seen in.
+---
+fn markFixedNextSql(id: Int, now: Instant) -> Sql {
+	sql"""
+	UPDATE faults
+	SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = version
+	WHERE id = \(id)
+	"""
+}
+
+fn ignoreSql(id: Int) -> Sql {
+	sql"UPDATE faults SET open = 0, ignored = 1 WHERE id = \(id)"
+}
+
+---
+Opens a fault again by hand, as if it had never been marked. No email is due for it.
+---
+fn reopenSql(id: Int) -> Sql {
+	sql"""
+	UPDATE faults
+	SET open = 1, ignored = 0, told = 1, fixedAt = NULL, fixedVersion = NULL
+	WHERE id = \(id)
+	"""
+}
+
+fn forgetSightingsSql() -> Sql {
+	sql"DELETE FROM sightings WHERE fault NOT IN (SELECT id FROM faults)"
 }
 
 fn forgetSql(before: Instant) -> Sql {
@@ -167,7 +244,9 @@ kept without the sighting's text, which can hold personal data.
 fn note(s: Sighting) -> Effect[()] given Clock, Logger, Store {
 	let stored <- Store.run(upsertSql(s))
 	match stored {
-		Ok(_) => Effect.pure(()),
+		Ok(_) => {
+			let _ <- Store.run(seenSql(s))
+		},
 		Err(_) => admit("store", "A fault in \(s.worker) was not stored."),
 	}
 }
