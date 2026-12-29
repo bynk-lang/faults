@@ -13,9 +13,11 @@ Worker's fault at the right `.bynk` line and emailed it.
 
 ## What you need
 
-- Bynk 1.2.0 or later.
+- Bynk 1.3.0 or later.
 - Workers Paid, in the account that holds the Workers you want to watch.
   Cloudflare delivers failed runs only within one account.
+- A domain in that account to serve it on, such as `faults.your-domain.com`. To do
+  without one, make `SITE_URL` the Worker's `workers.dev` address.
 - [Email Sending](https://developers.cloudflare.com/email-service/) on a domain
   in that account, for the emails.
 
@@ -31,20 +33,18 @@ Worker's fault at the right `.bynk` line and emailed it.
    ```
 
 2. Fill in the `settings` file it made, and run the same command again. It creates the
-   database, deploys the Worker, and shows your access key. Save the key, and
-   commit the `bynk.deploy.lock` it wrote beside `settings`.
-3. In the Cloudflare dashboard, add the domain in `SITE_URL` to the `bynk-faults` Worker
-   (Settings, Domains & Routes). Bynk 1.2.0 can't do that for you
-   ([bynk#5678](https://github.com/bynk-lang/bynk/issues/5678)). To do without a domain
-   of your own, make `SITE_URL` the Worker's `workers.dev` address.
-4. In each project you want to watch, add this to `bynk.toml` and deploy it:
+   database, deploys the Worker at the domain in `SITE_URL`, and shows your access key.
+   Save the key, and commit the `bynk.deploy.lock` it wrote beside `settings`. If
+   something else already uses that domain, you are asked before it is replaced, except
+   in CI.
+3. In each project you want to watch, add this to `bynk.toml` and deploy it:
 
    ```toml
    [deploy]
    tail_consumers = ["foreign(\"bynk-faults\")"]
    ```
 
-5. Check it. Sign in and press **Send a test fault**: it is stored, shown and
+4. Check it. Sign in and press **Send a test fault**: it is stored, shown and
    emailed. Then send your Worker a request. The Worker is listed under **Watched
    Workers** within a minute.
 

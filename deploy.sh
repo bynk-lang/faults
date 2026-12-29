@@ -118,10 +118,21 @@ ALERT_TO="$alert_to" ALERT_FROM="$alert_from" SITE_URL="$site_url" \
     END { exit done != count }' "$here/bynk.toml" > "$work/bynk.toml" \
   || fail "bynk.toml doesn't set each of $names once"
 
-# Served in one place: at SITE_URL, not on workers.dev as well.
+# Served in one place: at SITE_URL, not on workers.dev as well. The deploy attaches the
+# domain to the Worker.
 case "$site_url" in
   *.workers.dev) own_domain=false ;;
-  *) own_domain=true; printf '\n[workers]\nworkers_dev = false\n' >> "$work/bynk.toml" ;;
+  *)
+    own_domain=true
+    domain="${site_url#https://}" awk '
+      { print }
+      $0 == "[deploy.workers.bynk-faults]" {
+        print "custom_domains = [\"" ENVIRON["domain"] "\"]"; done++ }
+      END { exit done != 1 }' "$work/bynk.toml" > "$work/bynk.toml.new" \
+      || fail "bynk.toml doesn't name the bynk-faults Worker once"
+    mv "$work/bynk.toml.new" "$work/bynk.toml"
+    printf '\n[workers]\nworkers_dev = false\n' >> "$work/bynk.toml"
+    ;;
 esac
 export CLOUDFLARE_ACCOUNT_ID="$account_id"
 show_key() {
@@ -142,11 +153,9 @@ if [ "$first" = true ] && [ "$dry_run" = false ]; then
   ACCESS_KEY="$key" bynk deploy . ${options[@]+"${options[@]}"}
   # Again, below everything the deploy printed.
   show_key "$key"
+  echo "Deployed. Sign in at $site_url and press \"Send a test fault\"."
   if [ "$own_domain" = true ]; then
-    echo "Deployed. Next, in the Cloudflare dashboard, add ${site_url#https://} to the bynk-faults"
-    echo "Worker as a custom domain. Then sign in there and press \"Send a test fault\"."
-  else
-    echo "Deployed. Sign in at $site_url and press \"Send a test fault\"."
+    echo "A new domain can take a few minutes to answer."
   fi
 else
   bynk deploy . ${options[@]+"${options[@]}"}
