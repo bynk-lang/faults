@@ -1,0 +1,19 @@
+# The settings of one copy of Bynk Faults. Keep this file, and the bynk.deploy.lock
+# that a deploy writes beside it, in a repository of your own. Neither holds a secret.
+
+# Who gets the emails. One address.
+ALERT_TO = you@example.com
+
+# Who they come from: an address on a domain with Email Sending enabled.
+ALERT_FROM = faults@example.com
+
+# Where you will open it, for the links in the emails.
+SITE_URL = https://faults.example.com
+
+# What this copy watches, such as "Shop staging". Shown on every page and at the
+# start of each email's subject. Leave it empty to show the address instead.
+SITE_NAME =
+
+# The id of the Cloudflare account to deploy to: the one that holds the Workers you
+# want to watch. `npx wrangler whoami` lists yours.
+ACCOUNT_ID =
