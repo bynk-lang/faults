@@ -1,6 +1,6 @@
 context faults.monitor
 
-consumes bynk { Logger }
+consumes bynk { Clock, Logger }
 consumes bynk.cloudflare { D1, Sql, SqlReadError }
 
 // Where faults are kept: one row per fault, however often it is seen. Messages can hold
@@ -22,6 +22,7 @@ type Fault = {
 	message: String,
 	stack: String,
 	version: Option[String],
+	trace: Option[String],
 	sightings: Int,
 	firstSeen: Int,
 	lastSeen: Int,
@@ -35,16 +36,17 @@ on it, and opens it again if it was marked fixed before the sighting.
 ---
 fn upsertSql(s: Sighting) -> Sql {
 	sql"""
-	INSERT INTO faults (worker, context, handler, kind, file, fn, line, message, stack, version,
+	INSERT INTO faults (worker, context, handler, kind, file, fn, line, message, stack, version, trace,
 		sightings, firstSeen, lastSeen, fixedAt, open, told)
 	VALUES (\(s.worker), \(s.context), \(s.handler), \(s.kind), \(s.file), \(s.fn), \(s.line),
-		\(s.message), \(s.stack), \(s.version), 1, \(s.at.toEpochMillis()), \(s.at.toEpochMillis()),
+		\(s.message), \(s.stack), \(s.version), \(s.trace), 1, \(s.at.toEpochMillis()), \(s.at.toEpochMillis()),
 		NULL, 1, 0)
 	ON CONFLICT (worker, context, handler, kind, file, fn) DO UPDATE SET
 		line = excluded.line,
 		message = excluded.message,
 		stack = excluded.stack,
 		version = excluded.version,
+		trace = excluded.trace,
 		sightings = sightings + 1,
 		firstSeen = min(firstSeen, excluded.firstSeen),
 		lastSeen = max(lastSeen, excluded.lastSeen),
@@ -53,24 +55,97 @@ fn upsertSql(s: Sighting) -> Sql {
 	"""
 }
 
-fn sameFaultSql(s: Sighting) -> Sql {
+---
+The faults that still wait for an email, oldest first. One email holds up to 50;
+the rest go in the next.
+---
+fn untoldSql() -> Sql {
+	sql"FROM faults WHERE told = 0 AND open = 1 ORDER BY id LIMIT 50"
+}
+
+---
+Marks faults as told. One seen again since the email was written still counts as
+told: the email's link shows its latest sighting.
+---
+fn toldSql(id: Int) -> Sql {
+	sql"UPDATE faults SET told = 1 WHERE id = \(id)"
+}
+
+---
+Takes the right to send the next email. Only one of several runs changes the row,
+and none does within five minutes of the last.
+---
+fn claimPostSql(now: Instant) -> Sql {
 	sql"""
-	FROM faults
-	WHERE worker = \(s.worker) AND context = \(s.context) AND handler = \(s.handler)
-		AND kind = \(s.kind) AND file = \(s.file) AND fn = \(s.fn)
+	UPDATE postbox SET triedAt = \(now.toEpochMillis())
+	WHERE id = 1 AND (triedAt IS NULL OR triedAt <= \((now - 5.minutes).toEpochMillis()))
 	"""
 }
 
 ---
-Takes the right to send a fault's email. Only one of several runs that see the
-fault at once changes the row, so only one sends.
+A Worker that sends its runs here.
 ---
-fn claimSql(id: Int) -> Sql {
-	sql"UPDATE faults SET told = 1 WHERE id = \(id) AND told = 0 AND open = 1"
+type Watched = {
+	name: String,
+	version: Option[String],
+	lastHeard: Int,
 }
 
-fn unclaimSql(id: Int) -> Sql {
-	sql"UPDATE faults SET told = 0 WHERE id = \(id)"
+fn watchedSql() -> Sql {
+	sql"FROM workers ORDER BY lastHeard DESC"
+}
+
+fn hearSql(name: String, version: Option[String], now: Instant) -> Sql {
+	sql"""
+	INSERT INTO workers (name, version, firstHeard, lastHeard)
+	VALUES (\(name), \(version), \(now.toEpochMillis()), \(now.toEpochMillis()))
+	ON CONFLICT (name) DO UPDATE SET
+		version = excluded.version,
+		lastHeard = excluded.lastHeard
+	WHERE lastHeard <= \((now - 10.minutes).toEpochMillis())
+	"""
+}
+
+---
+Something that went wrong in Bynk Faults itself.
+---
+type Trouble = {
+	kind: String,
+	detail: String,
+	times: Int,
+	latest: Int,
+}
+
+---
+What went wrong in the last week.
+---
+fn troublesSql(now: Instant) -> Sql {
+	sql"FROM troubles WHERE latest > \((now - 7.days).toEpochMillis()) ORDER BY kind"
+}
+
+fn troubleSql(kind: String, detail: String, now: Instant) -> Sql {
+	sql"""
+	INSERT INTO troubles (kind, detail, times, latest)
+	VALUES (\(kind), \(detail), 1, \(now.toEpochMillis()))
+	ON CONFLICT (kind) DO UPDATE SET
+		detail = excluded.detail,
+		times = times + 1,
+		latest = excluded.latest
+	"""
+}
+
+fn overSql(kind: String) -> Sql {
+	sql"DELETE FROM troubles WHERE kind = \(kind)"
+}
+
+---
+Logs something that went wrong in Bynk Faults itself, and keeps it for the page to
+show. If that can't be stored either, the log line is all there is.
+---
+fn admit(kind: String, detail: String) -> Effect[()] given Clock, Logger, Store {
+	do Logger.error("\(kind): \(detail)")
+	let now <- Clock.now()
+	let _ <- Store.run(troubleSql(kind, detail, now))
 }
 
 fn markFixedSql(id: Int, now: Instant) -> Sql {
@@ -81,21 +156,18 @@ fn forgetSql(before: Instant) -> Sql {
 	sql"DELETE FROM faults WHERE lastSeen < \(before.toEpochMillis())"
 }
 
+fn forgetWorkersSql(before: Instant) -> Sql {
+	sql"DELETE FROM workers WHERE lastHeard < \(before.toEpochMillis())"
+}
+
 ---
-Records a sighting, and sends an email if it is the first of a new fault or of
-one that was marked fixed. A failure is logged without the sighting's text,
-which can hold personal data.
+Records a sighting. Its email, if it is due one, is `post`'s to send. A failure is
+kept without the sighting's text, which can hold personal data.
 ---
-fn note(s: Sighting) -> Effect[()] given Logger, Store, Alerts {
+fn note(s: Sighting) -> Effect[()] given Clock, Logger, Store {
 	let stored <- Store.run(upsertSql(s))
 	match stored {
-		Err(_) => Logger.error("a sighting was not stored"),
-		Ok(_) => {
-			let row <- Store.firstAs[Fault](sameFaultSql(s))
-			match row {
-				Ok(Some(fault)) => tell(fault),
-				_ => Logger.error("a stored fault could not be read back"),
-			}
-		},
+		Ok(_) => Effect.pure(()),
+		Err(_) => admit("store", "A fault in \(s.worker) was not stored."),
 	}
 }

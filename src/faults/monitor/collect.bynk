@@ -2,7 +2,7 @@ context faults.monitor
 
 uses faults.stack
 consumes bynk { Clock, Logger }
-consumes bynk.cloudflare { TraceEvent, TraceOutcome, TraceException, TraceLog, TraceLevel }
+consumes bynk.cloudflare { TraceEvent, TraceOutcome, TraceException, TraceLog, TraceLevel, TraceRequest }
 
 // Turning what Cloudflare reports about a Worker's run into sightings of faults.
 ---
@@ -19,6 +19,7 @@ type Sighting = {
 	message: String,
 	stack: String,
 	version: Option[String],
+	trace: Option[String],
 	at: Instant,
 }
 
@@ -31,14 +32,50 @@ type Origin = {
 }
 
 ---
+A fault that Bynk itself described in the exception's message: what it is, and where.
+---
+type Described = {
+	kind: String,
+	origin: Origin,
+}
+
+---
+The text a regular expression's group matched, or `""`.
+---
+fn group(groups: List[Option[String]], n: Int) -> String {
+	groups.get(n).andThen((g) => g).getOrElse("")
+}
+
+---
+A qualified service, `shop.ledger.OnPlaced`, as its context and what it handles.
+---
+fn subscriberOf(name: String) -> Origin {
+	match name.lastIndexOf(".") {
+		Some(dot) => Origin {
+			context: name.slice(0, dot),
+			handler: "event \(name.slice(dot + 1, name.length()))",
+		},
+		None => Origin {
+			context: "",
+			handler: "event \(name)",
+		},
+	}
+}
+
+---
 The context and handler from a logged line: `shop.api GET /orders/:id faulted …`,
 which gives the declared route and never the request's own path, or
-`queue orders threw …`, which names no context, or a scheduled job (`cronOf`).
+`queue orders threw …`, which names no context, or an event delivery, whose
+fields name its subscriber, or a scheduled job (`cronOf`).
 ---
 fn originOf(message: String) -> Option[Origin] {
 	match cronOf(message) {
 		Some(job) => Some(job),
-		None => handlerIn(message),
+		None => if message.startsWith("EventDelivery faulted") {
+			message.findRegex("\"subscriber\":\"([^\"]+)\"").map((g) => subscriberOf(group(g, 1)))
+		} else {
+			handlerIn(message)
+		},
 	}
 }
 
@@ -83,87 +120,205 @@ fn cronOf(text: String) -> Option[Origin] {
 }
 
 ---
-The origin of one exception: the scheduled job its own message names, the logged
-fault that repeats its message, the run's only logged fault, or nothing.
+What an exception's own message says, for the faults Bynk reports without a throw:
+a job that answered `Err`, and a message or an event that was turned away. None of
+them has a `.bynk` line, so without this they would all count as one fault.
+---
+fn describedBy(message: String) -> Option[Described] {
+	let job = cronOf(message).map((o) => Described { kind: "Job returned an error", origin: o })
+	let unreadable = message.findRegex("^queue (\\S+) received a message").map((g) => Described {
+		kind: "Unreadable message",
+		origin: Origin {
+			context: "",
+			handler: "queue \(group(g, 1))",
+		},
+	})
+	let refused = message.findRegex("^queue (\\S+) refused a message").map((g) => Described {
+		kind: "Refused message",
+		origin: Origin {
+			context: "",
+			handler: "queue \(group(g, 1))",
+		},
+	})
+	let dead = message.findRegex("^event \\S+ to (\\S+) was dead-lettered").map((g) => Described {
+		kind: "Dead-lettered event",
+		origin: subscriberOf(group(g, 1)),
+	})
+	job.orElse(() => unreadable).orElse(() => refused).orElse(() => dead)
+}
+
+---
+The origin of one exception: the logged fault that repeats its message, the run's
+only logged fault, or nothing.
 ---
 fn originFor(e: TraceException, logs: List[TraceLog]) -> Origin {
 	let errors = logs.filter((l) => l.level == LevelError)
-	let same = errors.filter((l) => l.message.contains(e.message)).filterMap((l) => originOf(
-		l.message
-	))
+	let same = errors
+		.filter((l) => e.message != "" && l.message.contains(e.message))
+		.filterMap((l) => originOf(l.message))
 	let all = errors.filterMap((l) => originOf(l.message))
-	let nowhere = Origin {
-		context: "",
-		handler: "",
-	}
-	match cronOf(e.message).orElse(() => same.first()) {
+	match same.first() {
 		Some(o) => o,
-		None => if all.length() == 1 { all.firstOrElse(nowhere) } else { nowhere },
+		None => if all.length() == 1 { all.firstOrElse(Nowhere) } else { Nowhere },
+	}
+}
+
+const Nowhere: Origin = Origin {
+	context: "",
+	handler: "",
+}
+
+---
+The trace id Bynk put on a run's log lines: ` trace=<id>` in a line of text, or a
+`trace` field.
+---
+fn traceIn(logs: List[TraceLog]) -> Option[String] {
+	logs
+		.filterMap((l) => l.message.findRegex("trace(?:=|\":\")([0-9a-f]{16,32})"))
+		.first()
+		.map((g) => group(g, 1))
+}
+
+---
+A request as a handler: its method and path, with every part of the path that could
+be a value replaced, so that `/orders/123` and `/orders/124` are one handler and no
+token is kept. Cloudflare gives the path that was asked for, not the declared route.
+---
+fn requested(request: Option[TraceRequest]) -> Origin {
+	match request {
+		Some(r) => {
+			let parts = r.path.split("/").map((part) => if part.matchesRegex("[a-z][a-z-]{0,23}|") {
+				part
+			} else {
+				":value"
+			})
+			Origin {
+				context: "",
+				handler: "\(r.method) \(parts.join("/"))",
+			}
+		},
+		None => Nowhere,
 	}
 }
 
 ---
-A limit that ended a run with no exception to report, as a kind and a message.
+What a run with no exception still says went wrong: the limit that ended it, a
+failure Cloudflare gave no details of, or a 500 the handler answered itself. A 503
+is left out, because a handler often means it.
 ---
-fn limitOf(outcome: TraceOutcome) -> Option[String] {
-	match outcome {
-		OutcomeExceededCpu => Some("Out of CPU time"),
-		OutcomeExceededMemory => Some("Out of memory"),
-		_ => None,
+fn quietFault(event: TraceEvent) -> Option[Described] {
+	let origin = requested(event.request)
+	match event.outcome {
+		OutcomeExceededCpu => Some(Described { kind: "Out of CPU time", origin: origin }),
+		OutcomeExceededMemory => Some(Described { kind: "Out of memory", origin: origin }),
+		OutcomeException => Some(Described { kind: "Failed run", origin: origin }),
+		_ => if event.status.any((n) => n == 500) {
+			Some(Described { kind: "Answered 500", origin: origin })
+		} else {
+			None
+		},
 	}
 }
 
 ---
-The sightings in one run: one per exception, or one for the limit that ended it.
+The message of a fault that has no exception: the last error the run logged, or
+what is known without one.
+---
+fn quietMessage(event: TraceEvent) -> String {
+	let logged = event.logs.filter((l) => l.level == LevelError).map((l) => l.message)
+	let otherwise = match event.outcome {
+		OutcomeExceededCpu => "Cloudflare stopped the run at its limit.",
+		OutcomeExceededMemory => "Cloudflare stopped the run at its limit.",
+		OutcomeException => "Cloudflare reported a failed run and gave no exception.",
+		_ => "The handler answered 500 and logged no error.",
+	}
+	logged.last().getOrElse(otherwise)
+}
+
+---
+The sightings in one run: one per exception, or one for a run that went wrong
+without any.
 ---
 fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 	let worker = event.scriptName.getOrElse("unknown")
 	let at = event.at.getOrElse(received)
+	let trace = traceIn(event.logs)
 	let thrown = event.exceptions.map((e) => {
-		let origin = originFor(e, event.logs)
+		let described = describedBy(e.message).getOrElse(Described {
+			kind: e.name,
+			origin: originFor(e, event.logs),
+		})
 		let stack = e.stack.getOrElse("")
 		let place = placeOf(stack)
 		Sighting {
 			worker: worker,
-			context: origin.context,
-			handler: origin.handler,
-			kind: if cronOf(e.message).isSome() { "Job returned an error" } else { e.name },
+			context: described.origin.context,
+			handler: described.origin.handler,
+			kind: described.kind,
 			file: place.map((p) => p.file).getOrElse(""),
 			fn: place.map((p) => p.fn).getOrElse(""),
 			line: place.map((p) => p.line),
 			message: e.message,
 			stack: stack,
 			version: event.version,
+			trace: trace,
 			at: e.at.getOrElse(at),
 		}
 	})
-	match limitOf(event.outcome) {
-		None => thrown,
-		Some(kind) => if thrown.isEmpty() {
+	match quietFault(event) {
+		Some(quiet) => if thrown.isEmpty() {
 			[
 				Sighting {
 					worker: worker,
-					context: "",
-					handler: "",
-					kind: kind,
+					context: quiet.origin.context,
+					handler: quiet.origin.handler,
+					kind: quiet.kind,
 					file: "",
 					fn: "",
 					line: None,
-					message: "Cloudflare stopped the run at its limit.",
+					message: quietMessage(event),
 					stack: "",
 					version: event.version,
+					trace: trace,
 					at: at,
 				},
 			]
 		} else {
 			thrown
 		},
+		None => thrown,
 	}
 }
 
 service collect from tail {
 	on trace(events: List[TraceEvent]) -> Effect[()] given Clock, Logger, Store, Alerts {
 		let now <- Clock.now()
-		events.flatMap((e) => sightingsIn(e, now)).forEach((s) => note(s))
+		do hear(events, now)
+		let sightings = events.flatMap((e) => sightingsIn(e, now))
+		if sightings.isEmpty() {
+			Effect.pure(())
+		} else {
+			do sightings.forEach((s) => note(s))
+			let _ <- post()
+		}
 	}
+}
+
+---
+Notes which Workers these runs came from. Written at most every ten minutes for
+each, so a busy Worker costs a read and seldom a write.
+---
+fn hear(events: List[TraceEvent], now: Instant) -> Effect[()] given Logger, Store {
+	let names = events.map((e) => e.scriptName.getOrElse("unknown")).distinct()
+	names.forEach((name) => {
+		let version = events
+			.filter((e) => e.scriptName.getOrElse("unknown") == name)
+			.filterMap((e) => e.version)
+			.last()
+		let heard <- Store.run(hearSql(name, version, now))
+		match heard {
+			Ok(_) => Effect.pure(()),
+			Err(_) => Logger.error("a Worker's last run was not noted"),
+		}
+	})
 }

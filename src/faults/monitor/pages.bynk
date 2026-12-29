@@ -78,6 +78,16 @@ fn ago(then: Int, now: Int) -> String {
 	} else if minutes < 2880 { "\(minutes / 60) h ago" } else { "\(minutes / 1440) days ago" }
 }
 
+---
+A moment as a log or a deploy names it, and how long ago it was.
+---
+fn moment(then: Int, now: Int) -> Html {
+	let iso = Instant.fromEpochMillis(then).toIso()
+	let day = iso.slice(0, 10)
+	let time = iso.slice(11, 19)
+	html"<time datetime=\"\(iso)\">\(day) \(time) UTC</time> <span class=\"soft\">(\(ago(then, now)))</span>"
+}
+
 fn times(n: Int) -> String {
 	if n == 1 { "once" } else { "\(n) times" }
 }
@@ -109,11 +119,60 @@ fn faultList(faults: List[Fault], now: Int) -> Html {
 	html"<ul class=\"faults\">\(Html.join(faults.map((f) => faultRow(f, now))))</ul>"
 }
 
-fn listPage(faults: List[Fault], now: Int) -> Html {
+---
+What went wrong in Bynk Faults itself, above everything else, because the list below
+may be missing a fault or an email.
+---
+fn troubleList(troubles: List[Trouble], now: Int) -> Html {
+	Html.join(
+		troubles.map(
+			(t) => {
+				let title = if t.kind == "store" {
+					"Some faults were not stored."
+				} else {
+					"Alert emails are not being sent."
+				}
+				html"<div class=\"trouble\" role=\"alert\"><strong>\(title)</strong> \(t.detail) Happened \(times(t.times)), latest \(moment(t.latest, now)).</div>"
+			}
+		)
+	)
+}
+
+fn workerRow(w: Watched, now: Int) -> Html {
+	html"<li><code>\(w.name)</code> <span class=\"soft\">last heard from \(ago(w.lastHeard, now))</span></li>"
+}
+
+---
+The Workers that send their runs here, and how to add one.
+---
+fn workersPart(workers: List[Watched], now: Int) -> Html {
+	let snippet = html"<pre>[deploy]\ntail_consumers = [\"foreign(\\\"bynk-faults\\\")\"]</pre>"
+	let test = html"<form method=\"post\" action=\"/test\"><button class=\"quiet\">Send a test fault</button></form>"
+	if workers.isEmpty() {
+		html"""
+		<h2>Watched Workers</h2>
+		<p><strong>No Worker has been heard from yet.</strong> Add this to a project's <code>bynk.toml</code>, deploy it, then send it a request. It appears here within a minute.</p>
+		\(snippet)
+		<div class="after">\(test)</div>
+		"""
+	} else {
+		html"""
+		<h2>Watched Workers</h2>
+		<ul class="workers">\(Html.join(workers.map((w) => workerRow(w, now))))</ul>
+		<p class="soft">Noted every ten minutes at most. A Worker that has had no requests or jobs is quiet too.</p>
+		<details><summary>Watch another Worker</summary><p>Add this to its project's <code>bynk.toml</code> and deploy it.</p>\(snippet)</details>
+		<div class="after">\(test)</div>
+		"""
+	}
+}
+
+fn listPage(faults: List[Fault], workers: List[Watched], troubles: List[Trouble], now: Int)
+	-> Html
+{
 	let open = faults.filter((f) => f.open == 1)
 	let fixed = faults.filter((f) => f.open == 0)
 	let first = if open.isEmpty() {
-		html"<h1>No open faults</h1><p class=\"soft\">New ones appear here, and an email is sent for each.</p>"
+		html"<h1>No open faults</h1><p class=\"soft\">New ones appear here, and are emailed.</p>"
 	} else {
 		let title = if open.length() == 1 { "1 open fault" } else { "\(open.length()) open faults" }
 		html"<h1>\(title)</h1>\(faultList(open, now))"
@@ -123,7 +182,10 @@ fn listPage(faults: List[Fault], now: Int) -> Html {
 	} else {
 		html"<h2>Marked fixed</h2>\(faultList(fixed, now))"
 	}
-	signedInPage("Faults", html"\(first)\(second)")
+	signedInPage(
+		"Faults",
+		html"\(troubleList(troubles, now))\(first)\(second)\(workersPart(workers, now))"
+	)
 }
 
 fn frameRow(f: Frame) -> Html {
@@ -178,7 +240,7 @@ The stack: the frames in `.bynk` files, and the whole text folded away.
 fn stackPart(stack: String) -> Html {
 	let own = framesOf(stack).filter((f) => inBynk(f))
 	if stack == "" {
-		html"<p class=\"soft\">Cloudflare sent no stack for this fault.</p>"
+		html"<p class=\"soft\">This fault has no stack, because it was not an exception.</p>"
 	} else {
 		let list = if own.isEmpty() {
 			html"<p class=\"soft\">No frame names a <code>.bynk</code> line. A job that returned an error has none. For any other fault, check that the Worker was deployed with its source maps.</p>"
@@ -191,6 +253,17 @@ fn stackPart(stack: String) -> Html {
 		} else {
 			html"\(list)<details><summary>Whole stack</summary><p class=\"soft\">The highlighted lines are in <code>.bynk</code> files.</p><pre>\(whole)</pre></details>"
 		}
+	}
+}
+
+---
+The trace id of the latest sighting, which its log lines carry in every context the
+request reached.
+---
+fn tracePart(trace: Option[String]) -> Html {
+	match trace {
+		Some(id) => html"<dt>Trace</dt><dd><code>\(id)</code> <span class=\"soft\">Search the logs for it to follow this request.</span></dd>",
+		None => Html.empty(),
 	}
 }
 
@@ -214,8 +287,9 @@ fn faultPage(f: Fault, now: Int) -> Html {
 			<dt>Handler</dt><dd>\(handler)</dd>
 			<dt>Worker</dt><dd>\(workerPart(AccountId, f.worker))</dd>
 			<dt>Seen</dt><dd>\(times(f.sightings))</dd>
-			<dt>First</dt><dd>\(ago(f.firstSeen, now))</dd>
-			<dt>Latest</dt><dd>\(ago(f.lastSeen, now))</dd>
+			<dt>First</dt><dd>\(moment(f.firstSeen, now))</dd>
+			<dt>Latest</dt><dd>\(moment(f.lastSeen, now))</dd>
+			\(tracePart(f.trace))
 			<dt>Version</dt><dd>\(f.version.getOrElse("Not known"))</dd>
 		</dl>
 		\(state)

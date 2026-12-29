@@ -19,4 +19,24 @@ suite faults.monitor as system {
 		let r <- web.GET("/") by Owner("owner")
 		expect r is Raw(_, _)
 	}
+
+	case "a test fault needs a sign-in" {
+		let r <- web.POST("/test") by Nobody
+		expect r is Rejected(Unauthorized)
+	}
+
+	case "one address has ten tries at the key in a minute" {
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
+		let r <- web.POST("/sign-in", SignIn { key: "a-long-enough-access-key" }) by Visitor
+		expect r is TooManyRequests(_)
+	}
 }

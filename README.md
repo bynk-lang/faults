@@ -2,7 +2,8 @@
 
 Collects the faults of your Bynk Workers, groups them, and shows each one at its
 `.bynk` line. It emails you when a fault is new, and when one you marked as fixed
-returns.
+returns. Its front page lists the Workers it has heard from, so an empty list of
+faults can be trusted.
 
 It is one Worker with a D1 database, and it runs in your own Cloudflare account.
 Your Workers don't change: Cloudflare hands their failed runs to this one.
@@ -44,6 +45,34 @@ Worker's fault at the right `.bynk` line and emailed it.
    tail_consumers = ["foreign(\"bynk-faults\")"]
    ```
 
+6. Check it. Sign in and press **Send a test fault**: it is stored, shown and
+   emailed. Then send your Worker a request. The Worker is listed under **Watched
+   Workers** within a minute.
+
+`bynk deploy` also creates a rate limiter for the sign-in form. If you deploy from
+CI, deploy once by hand first and commit `bynk.deploy.lock`, as for the database.
+
+## What counts as a fault
+
+- An exception that a handler, a job or a queue message ended in.
+- A request that was answered with a `500`, thrown or not. Its message is the last
+  error the run logged. A `503` or any other answer isn't a fault.
+- A scheduled job that answered `Err`.
+- A queue message or an event that was refused, could not be read, or was
+  dead-lettered.
+- A run that Cloudflare stopped for its CPU time or memory.
+
+A fault in an inbound email handler is not seen yet: Bynk only logs it.
+
+## Emails
+
+Faults that turn up together are sent in one email, and no two emails are less than
+five minutes apart, so a bad deploy doesn't fill your inbox. An email that Cloudflare
+refuses is tried again every five minutes until it goes, and the front page says why.
+
+For the case where Bynk Faults can't run at all, watch it from outside with
+[Workers Issues](https://developers.cloudflare.com/workers/observability/issues/).
+
 ## How faults are grouped
 
 Two faults are the same when they share a Worker, a context, a handler, an error
@@ -54,14 +83,16 @@ A scheduled job that answers `Err` is a fault too, listed under its schedule and
 service. It has no `.bynk` line, and Bynk leaves out the error's text because it
 can hold personal data, so log the reason in the job itself.
 
-A run that Cloudflare stopped for its CPU time or memory is a fault too. It
-has no line, because Cloudflare sends no stack for it.
+A `500` without an exception, and a run stopped for its CPU time or memory, have no
+line and no declared route. They are listed under the method and path that were asked
+for, with every part that could be a value replaced: `GET /orders/:value`.
 
 ## What it keeps
 
 A fault's message and stack can hold your users' data, if your code puts it in an
 error. Both are stored in your database and shown to whoever holds the access key.
-Emails leave them out. A fault not seen for 90 days is deleted.
+Emails leave them out. A fault not seen for 90 days is deleted, and so is a Worker
+not heard from.
 
 The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in
 `src/faults/monitor/store.bynk` before the first deploy: it can't be changed after.
