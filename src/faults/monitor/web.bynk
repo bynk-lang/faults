@@ -3,6 +3,7 @@ context faults.monitor
 uses bynk.html
 consumes bynk { Clock, Logger, Secret, Secrets }
 consumes bynk.crypto { Crypto, Digest }
+consumes bynk.cloudflare { RateLimit }
 
 // The site, for the one person or team that holds the access key.
 type Holder = String where NonEmpty && MaxLength(16)
@@ -15,8 +16,13 @@ type SignIn = {
 }
 
 ---
-The fewest characters an access key may have. The sign-in form has no limit
-on guesses, so a key has to be too long to guess.
+Sign-ins one address may try in a minute.
+---
+capability SignInLimit = RateLimit @limit(10) @period(60.seconds)
+
+---
+The fewest characters an access key may have. The limit on sign-ins is for each
+address, so a key also has to be too long to guess from many.
 ---
 const MinKeyLength: Int = 24
 
@@ -53,8 +59,15 @@ service web from http {
 				let rows <- Store.select[Fault](
 					sql"FROM faults ORDER BY open DESC, lastSeen DESC LIMIT 200"
 				)
+				let workers <- Store.select[Watched](watchedSql())
+				let troubles <- Store.select[Trouble](troublesSql(now))
 				match rows {
-					Ok(faults) => Page(listPage(faults, now.toEpochMillis())),
+					Ok(faults) => Page(listPage(
+						faults,
+						workers.getOrElse([]),
+						troubles.getOrElse([]),
+						now.toEpochMillis()
+					)),
 					Err(_) => PageError(
 						ServerError,
 						problemPage(
@@ -68,6 +81,7 @@ service web from http {
 	}
 
 	@form
+	@rateLimit(SignInLimit, key: clientIp)
 	on POST("/sign-in") (body: SignIn)
 		-> Effect[HttpResult[()]]
 		by v: Visitor
@@ -119,6 +133,27 @@ service web from http {
 		}
 	}
 
+	// Records a fault of its own, which goes the way of any other from there on: into the
+	// database, and out by email. An earlier test is dropped, so each one is new.
+	on POST("/test") () -> Effect[HttpResult[()]] by o: Owner given Clock, Logger, Store, Alerts {
+		let now <- Clock.now()
+		let _ <- Store.run(
+			sql"DELETE FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
+		)
+		do note(testSighting(now))
+		let _ <- post()
+		let row <- Store.firstAs[Fault](
+			sql"FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
+		)
+		match row {
+			Ok(Some(fault)) => SeeOther("/faults/\(fault.id)"),
+			_ => PageError(
+				ServerError,
+				problemPage("No test fault", "It could not be stored. Try again in a minute.")
+			),
+		}
+	}
+
 	on POST("/faults/:id/fixed") (id: Int)
 		-> Effect[HttpResult[()]]
 		by o: Owner
@@ -136,11 +171,33 @@ service web from http {
 	}
 }
 
+const TestWorker: String = "bynk-faults"
+
+const TestKind: String = "Test fault"
+
+fn testSighting(now: Instant) -> Sighting {
+	Sighting {
+		worker: TestWorker,
+		context: "",
+		handler: "",
+		kind: TestKind,
+		file: "",
+		fn: "",
+		line: None,
+		message: "You sent this to check that faults are stored and emailed. Nothing is wrong. The email can take a few minutes. Mark this as fixed once it arrives.",
+		stack: "",
+		version: None,
+		trace: None,
+		at: now,
+	}
+}
+
 service housekeeping from cron {
 	// Faults, with whatever their messages hold, are kept for 90 days.
 	on schedule("17 3 * * *") () -> Effect[Result[(), String]] given Clock, Store {
 		let now <- Clock.now()
 		let gone <- Store.run(forgetSql(now - 90.days))
+		let _ <- Store.run(forgetWorkersSql(now - 90.days))
 		match gone {
 			Ok(_) => Ok(()),
 			Err(_) => Err("old faults were not deleted"),

@@ -1,5 +1,6 @@
 suite faults.monitor {
-	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome }
+	consumes bynk { Clock }
+	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome, TraceRequest }
 
 	fn stackAt(line: Int) -> String {
 		"Error: boom\n    at pick (../../../../src/shop/api.bynk:\(line):3)"
@@ -69,6 +70,7 @@ suite faults.monitor {
 		let _ <- collect.trace([run(6, 4000)])
 		let late <- all()
 		expect late.map((f) => f.open) == [0]
+		advance Clock by 5.minutes
 		let _ <- collect.trace([run(6, 6000)])
 		let back <- all()
 		expect back.map((f) => f.open) == [1]
@@ -76,11 +78,32 @@ suite faults.monitor {
 		expect Alerts.send called with message.subject == "[faults.example.com] Fault returned: Error at src/shop/api.bynk:6"
 	}
 
-	case "an email that could not be sent is tried again at the next sighting" {
+	case "an email that could not be sent is tried again, with no new sighting" {
 		stub Alerts.send(_) returns Err(DailyLimit)
 		let _ <- collect.trace([run(6, 1000)])
-		let _ <- collect.trace([run(6, 2000)])
+		let early <- mailer.schedule("* * * * *")
+		expect early == Ok(())
+		expect Alerts.send called once
+		advance Clock by 5.minutes
+		let late <- mailer.schedule("* * * * *")
+		expect late is Err(_)
 		expect Alerts.send called 2 times
+	}
+
+	case "a refused email is shown on the page, and why" {
+		stub Alerts.send(_) returns Err(SenderNotVerified)
+		let _ <- collect.trace([run(6, 1000)])
+		let r <- web.GET("/") by Owner("owner")
+		expect markup(r).contains("Alert emails are not being sent.")
+		expect markup(r).contains("ALERT_FROM is not on a domain")
+	}
+
+	case "an email that goes out clears the trouble before it" {
+		let now <- Clock.now()
+		let _ <- Store.run(troubleSql("email", "refused", now))
+		let _ <- collect.trace([run(6, 1000)])
+		let r <- web.GET("/") by Owner("owner")
+		expect !markup(r).contains("Alert emails are not being sent.")
 	}
 
 	case "a run stopped at a limit is a fault with no place" {
@@ -142,8 +165,8 @@ suite faults.monitor {
 		) == ["cron `0 6 * * *` (orders)", "cron `0 6 * * *` (stock)"]
 		expect faults.map((f) => f.kind) == ["Job returned an error", "Job returned an error"]
 		expect faults.map((f) => f.sightings) == [2, 1]
-		expect Alerts.send called 2 times
-		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Job returned an error at shop-api, cron `0 6 * * *` (stock)"
+		expect Alerts.send called once
+		expect Alerts.send called with message.subject == "[faults.example.com] 2 new or returned faults"
 	}
 
 	case "a scheduled job that threw is named from its logged line" {
@@ -249,5 +272,202 @@ suite faults.monitor {
 		}
 		let r <- web.POST("/sign-in", SignIn { key: "short" }) by Visitor
 		expect r is PageError(403, _)
+	}
+
+	fn reported(message: String, log: String, at: Int) -> TraceEvent {
+		TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			at: Some(Instant.fromEpochMillis(at)),
+			logs: [TraceLog { level: LevelError, message: log }],
+			exceptions: [
+				TraceException {
+					name: "Error",
+					message: message,
+					stack: Some("Error\n    at x (index.js:1:1)"),
+				},
+			],
+		}
+	}
+
+	case "messages and events that were turned away are kept apart" {
+		let _ <- collect.trace([
+			reported(
+				"queue orders received a message that is not a Order (Missing at $.id)",
+				"queue orders undecodable",
+				1000
+			),
+			reported(
+				"queue refunds received a message that is not a Refund (Missing at $.id)",
+				"queue refunds undecodable",
+				2000
+			),
+			reported(
+				"queue refunds refused a message: it is not signed",
+				"queue refunds refused unsigned",
+				3000
+			),
+			reported(
+				"event Placed to shop.ledger.OnPlaced was dead-lettered: undecodable",
+				"EventDelivery undecodable",
+				4000
+			),
+		])
+		let faults <- all()
+		expect faults.map(
+			(f) => "\(f.kind), \(handlerOf(f))"
+		) == [
+			"Unreadable message, queue orders",
+			"Unreadable message, queue refunds",
+			"Refused message, queue refunds",
+			"Dead-lettered event, shop.ledger event OnPlaced",
+		]
+	}
+
+	case "a fault in an event's subscriber names it, and gives its trace" {
+		let _ <- collect.trace(
+			[
+				reported(
+					"boom",
+					"EventDelivery faulted {\"event\":\"Placed\",\"subscriber\":\"shop.ledger.OnPlaced\",\"trace\":\"0123456789abcdef0123456789abcdef\"} Error: boom",
+					1000
+				),
+			]
+		)
+		let faults <- all()
+		expect faults.map((f) => handlerOf(f)) == ["shop.ledger event OnPlaced"]
+		expect faults.map((f) => f.trace) == [Some("0123456789abcdef0123456789abcdef")]
+	}
+
+	case "the page gives the exact time and the trace id" {
+		let _ <- collect.trace([
+			reported(
+				"boom",
+				"shop.api GET / faulted trace=0123456789abcdef0123456789abcdef Error: boom",
+				1000
+			),
+		])
+		let r <- web.GET("/faults/:id", 1) by Owner("owner")
+		expect markup(r).contains("1970-01-01 00:00:01 UTC")
+		expect markup(r).contains("0123456789abcdef0123456789abcdef")
+	}
+
+	fn answered(status: Int, method: String, path: String, logs: List[TraceLog]) -> TraceEvent {
+		TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			status: Some(status),
+			request: Some(TraceRequest { method: method, path: path }),
+			logs: logs,
+		}
+	}
+
+	case "a 500 the handler answered itself is a fault, and other answers are not" {
+		let _ <- collect.trace([
+			answered(
+				500,
+				"GET",
+				"/orders/123",
+				[TraceLog { level: LevelError, message: "the store is down" }]
+			),
+			answered(500, "GET", "/orders/124", []),
+			answered(500, "POST", "/orders", []),
+			answered(503, "GET", "/badges", []),
+			answered(404, "GET", "/nothing", []),
+		])
+		let faults <- all()
+		expect faults.map(
+			(f) => "\(f.kind), \(handlerOf(f)), \(f.sightings)"
+		) == ["Answered 500, GET /orders/:value, 2", "Answered 500, POST /orders, 1"]
+	}
+
+	case "a 500 shows the error its run logged" {
+		let _ <- collect.trace([
+			answered(
+				500,
+				"GET",
+				"/",
+				[TraceLog { level: LevelError, message: "the store is down" }]
+			),
+		])
+		let faults <- all()
+		expect faults.map((f) => f.message) == ["the store is down"]
+	}
+
+	case "a part of a path that could be a value is not kept" {
+		let long = "abcdefghijklmnopqrstuvwxyz"
+		let path = "/reset/aB3x9/\(long)/done"
+		expect requested(Some(TraceRequest { method: "GET", path: path })).handler == "GET /reset/:value/:value/done"
+	}
+
+	case "a run stopped at a limit is told apart by its request" {
+		let _ <- collect.trace([
+			TraceEvent {
+				outcome: OutcomeExceededCpu,
+				scriptName: Some("shop-api"),
+				request: Some(TraceRequest { method: "GET", path: "/report" }),
+			},
+			TraceEvent {
+				outcome: OutcomeExceededCpu,
+				scriptName: Some("shop-api"),
+				request: Some(TraceRequest { method: "POST", path: "/import" }),
+			},
+			TraceEvent {
+				outcome: OutcomeException,
+				scriptName: Some("shop-api"),
+			},
+		])
+		let faults <- all()
+		expect faults.map(
+			(f) => "\(f.kind) \(f.handler)"
+		) == ["Out of CPU time GET /report", "Out of CPU time POST /import", "Failed run "]
+	}
+
+	case "a burst of new faults is one email, and later ones wait for the next" {
+		let _ <- collect.trace([jobRun("a", 1), jobRun("b", 1), jobRun("c", 1)])
+		expect Alerts.send called once
+		expect Alerts.send called with message.text.getOrElse("").contains("(c)\nhttps://faults.example.com/faults/3")
+		let _ <- collect.trace([jobRun("d", 2)])
+		expect Alerts.send called once
+		advance Clock by 5.minutes
+		let r <- mailer.schedule("* * * * *")
+		expect r == Ok(())
+		expect Alerts.send called 2 times
+		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Job returned an error at shop-api, cron `0 6 * * *` (d)"
+		advance Clock by 5.minutes
+		let _ <- mailer.schedule("* * * * *")
+		expect Alerts.send called 2 times
+	}
+
+	case "a Worker that sent a good run is listed, and no Worker says how to add one" {
+		let empty <- web.GET("/") by Owner("owner")
+		expect markup(empty).contains("No Worker has been heard from yet.")
+		expect markup(empty).contains(
+			"tail_consumers = [&quot;foreign(\\&quot;bynk-faults\\&quot;)&quot;]"
+		)
+			|| markup(empty).contains("tail_consumers = [\"foreign(\\\"bynk-faults\\\")\"]")
+		let _ <- collect.trace([
+			TraceEvent {
+				outcome: OutcomeOk,
+				scriptName: Some("shop-api"),
+				status: Some(200),
+			},
+		])
+		advance Clock by 11.minutes
+		let one <- web.GET("/") by Owner("owner")
+		expect markup(one).contains(
+			"<code>shop-api</code> <span class=\"soft\">last heard from 11 min ago"
+		)
+	}
+
+	case "a test fault is stored and emailed, each time" {
+		let _ <- web.POST("/test") by Owner("owner")
+		expect Alerts.send called once
+		advance Clock by 5.minutes
+		let r <- web.POST("/test") by Owner("owner")
+		expect r is SeeOther(_)
+		expect Alerts.send called 2 times
+		let faults <- all()
+		expect faults.map((f) => f.kind) == ["Test fault"]
 	}
 }

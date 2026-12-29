@@ -1,7 +1,7 @@
 context faults.monitor
 
 uses bynk.html
-consumes bynk { Logger }
+consumes bynk { Clock, Logger }
 consumes bynk.cloudflare { Email, EmailError, EmailMessage }
 
 const AlertTo: String = env(ALERT_TO)
@@ -105,30 +105,118 @@ fn alertHtml(f: Fault) -> Option[String] {
 }
 
 ---
-Sends the email for a fault, once for each time it opens. If it could not be
-sent, the next sighting tries again.
+The email for several faults at once, such as those of a bad deploy.
 ---
-fn tell(f: Fault) -> Effect[()] given Logger, Store, Alerts {
-	let claimed <- Store.run(claimSql(f.id))
-	match claimed {
-		Ok(r) => if r.changes == 1 {
-			let sent <- Alerts.send(EmailMessage {
-				from: "Bynk Faults <\(AlertFrom)>",
+fn digestSubject(faults: List[Fault]) -> String {
+	"[\(siteLabel())] \(faults.length()) new or returned faults"
+}
+
+fn digestLine(f: Fault) -> String {
+	let what = if f.fixedAt.isSome() { "Returned" } else { "New" }
+	let handler = if f.handler == "" { "" } else { ", \(alertHandler(f))" }
+	"\(what): \(f.kind) at \(whereOf(f))\(handler)\n\(SiteUrl)/faults/\(f.id)"
+}
+
+fn digestText(faults: List[Fault]) -> String {
+	"\(faults.map((f) => digestLine(f)).join("\n\n"))\n\nAll faults: \(SiteUrl)/"
+}
+
+fn messageFor(faults: List[Fault]) -> EmailMessage {
+	let sender = "Bynk Faults <\(AlertFrom)>"
+	match faults.first() {
+		Some(only) => if faults.length() == 1 {
+			EmailMessage {
+				from: sender,
 				to: [AlertTo],
-				subject: alertSubject(f),
-				text: Some(alertText(f)),
-				html: alertHtml(f),
-			})
-			match sent {
-				Ok(_) => Effect.pure(()),
-				Err(_) => {
-					let _ <- Store.run(unclaimSql(f.id))
-					Logger.error("an alert email was not sent")
-				},
+				subject: alertSubject(only),
+				text: Some(alertText(only)),
+				html: alertHtml(only),
 			}
 		} else {
-			Effect.pure(())
+			EmailMessage {
+				from: sender,
+				to: [AlertTo],
+				subject: digestSubject(faults),
+				text: Some(digestText(faults)),
+			}
 		},
-		Err(_) => Logger.error("an alert was not claimed"),
+		None => EmailMessage {
+			from: sender,
+			to: [AlertTo],
+			subject: "",
+		},
+	}
+}
+
+---
+Why an email was refused, with what to do about it where that is known.
+---
+fn refusal(e: EmailError) -> String {
+	match e {
+		SenderNotVerified => "ALERT_FROM is not on a domain with Email Sending enabled.",
+		RecipientNotAllowed => "ALERT_TO is not an address this account may send to.",
+		RateLimited => "Cloudflare's limit for each second was reached.",
+		DailyLimit => "Cloudflare's daily limit was reached.",
+		SendFailed(message) => message,
+		_ => "Cloudflare refused it.",
+	}
+}
+
+---
+Emails the faults that wait for it: one email for all of them, and none within five
+minutes of the last. A fault stays waiting until its email is sent, and `mailer`
+tries again, so neither a burst nor a refused email loses one. `true` unless an
+email was refused.
+---
+fn post() -> Effect[Bool] given Clock, Logger, Store, Alerts {
+	let waiting <- Store.select[Fault](untoldSql())
+	match waiting {
+		Err(_) => {
+			do admit("email", "The faults that wait for an email could not be read.")
+			false
+		},
+		Ok(faults) => if faults.isEmpty() {
+			true
+		} else {
+			let now <- Clock.now()
+			let claimed <- Store.run(claimPostSql(now))
+			match claimed {
+				Err(_) => {
+					do admit("email", "The email's turn could not be stored.")
+					false
+				},
+				Ok(r) => if r.changes == 0 {
+					true
+				} else {
+					let sent <- Alerts.send(messageFor(faults))
+					match sent {
+						Err(e) => {
+							do admit("email", refusal(e))
+							false
+						},
+						Ok(_) => {
+							do faults.forEach((f) => told(f))
+							let _ <- Store.run(overSql("email"))
+							true
+						},
+					}
+				},
+			}
+		},
+	}
+}
+
+fn told(f: Fault) -> Effect[()] given Logger, Store {
+	let marked <- Store.run(toldSql(f.id))
+	match marked {
+		Ok(_) => Effect.pure(()),
+		Err(_) => Logger.error("a fault's email was sent and not noted, so it will be sent again"),
+	}
+}
+
+service mailer from cron {
+	on schedule("* * * * *") () -> Effect[Result[(), String]] given Clock, Logger, Store, Alerts {
+		let fine <- post()
+		if fine { Ok(()) } else { Err("an alert email was not sent") }
 	}
 }
