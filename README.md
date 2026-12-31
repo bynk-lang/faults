@@ -8,13 +8,14 @@ faults can be trusted.
 It is one Worker with a D1 database, and it runs in your own Cloudflare account.
 Your Workers don't change: Cloudflare hands their failed runs to this one.
 
-**New.** It first ran on Cloudflare on 26 December 2026, where it caught a test
-Worker's fault at the right `.bynk` line and emailed it.
+**New.** 0.1.0 is the first release. It watches a live service already, but it is
+young: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or is missing.
 
 ## What you need
 
 - Bynk 1.5.1 or later, to deploy it. The Workers it watches can be on an older one, but
-  those built with 1.4.0 or later tell it more.
+  those built with 1.4.0 or later tell it more, and only those deployed with 1.5.1 or
+  later link to their source.
 - Workers Paid, in the account that holds the Workers you want to watch.
   Cloudflare delivers failed runs only within one account.
 - A domain in that account to serve it on, such as `faults.your-domain.com`. To do
