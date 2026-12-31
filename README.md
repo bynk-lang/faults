@@ -115,6 +115,25 @@ by `bynk deploy` 1.5.1 or later, from a Git checkout: an older one doesn't say w
 it is. A run that Cloudflare stopped at a limit never does. When a build had changes that weren't committed, the
 page says so, because a line can then differ.
 
+## Read faults from a tool
+
+A read-only API gives the same faults as JSON, for an editor, a script or a coding
+agent. It is off until you give it a key of its own:
+
+```sh
+./deploy.sh ../my-faults --new-read-key
+curl -H "Authorization: Bearer $READ_KEY" https://faults.your-domain.com/api/v1/faults
+```
+
+| Address | Answers |
+| --- | --- |
+| `/api/v1/faults` | The open faults, latest first, at most 200 (`more` says if there may be others). `?worker=shop-api` keeps to one Worker, and `?all=true` adds those fixed or ignored. Also the Workers heard from, and any trouble Bynk Faults has had in the last week. |
+| `/api/v1/faults/12` | One fault, with every `.bynk` line of its stack and its latest 20 sightings. `?message=true` adds its message, which can hold your users' data. |
+
+The key only reads. It can't sign in or change a fault, and each `--new-read-key` ends the
+one before. A copy without a key answers `404`, and a wrong key gets `401`. If Cloudflare
+Access is in front of your copy, the tool has to pass that too.
+
 ## How faults are grouped
 
 Two faults are the same when they share a Worker, a context, a handler, an error
@@ -134,10 +153,10 @@ and path that were asked for are known. Every part that could be a value is repl
 
 ## What it keeps
 
-A fault's message and stack can hold your users' data, if your code puts it in an
-error. Both are stored in your database and shown to whoever holds the access key.
-Emails leave them out. A fault not seen for 90 days is deleted, and so is a Worker
-not heard from.
+A fault's message and stack can hold your users' data, if your code puts it in an error.
+Both are stored in your database and shown to whoever holds the access key. The read key
+gives the message too, when asked for it. Emails leave them out. A fault not seen for 90
+days is deleted, and so is a Worker not heard from.
 
 The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in
 `src/faults/monitor/store.bynk` before the first deploy: it can't be changed after.

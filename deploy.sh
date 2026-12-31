@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
 # Deploys one copy of Bynk Faults, with settings kept outside this checkout.
 #
-#   ./deploy.sh <folder> [--new-key] [options for `bynk deploy`]
+#   ./deploy.sh <folder> [--new-key] [--new-read-key] [options for `bynk deploy`]
 #
 # <folder> holds the copy's `settings` and the `bynk.deploy.lock` of what it has on
 # Cloudflare. The first run makes the folder and stops for you to fill in `settings`.
 # Run it again after `git pull` to update the copy. `--dry-run` shows what a deploy
-# would do. `--new-key` replaces the access key.
+# would do. `--new-key` replaces the access key. `--new-read-key` turns the read-only API
+# on, or replaces its key.
 #
 # Works with the bash 3.2 and the tools that macOS has.
 set -euo pipefail
@@ -20,11 +21,13 @@ esac
 folder=$1
 shift
 new_key=false
+new_read_key=false
 dry_run=false
 options=()
 for option in "$@"; do
   case "$option" in
     --new-key) new_key=true ;;
+    --new-read-key) new_read_key=true ;;
     --dry-run | --plan) dry_run=true; options+=("$option") ;;
     *) options+=("$option") ;;
   esac
@@ -183,4 +186,13 @@ else
       | npx --yes wrangler secret put SESSION_KEY --name bynk-faults
     show_key "$key"
   fi
+fi
+if [ "$new_read_key" = true ] && [ "$dry_run" = false ]; then
+  key=$(new_access_key)
+  printf '%s' "$key" | npx --yes wrangler secret put READ_KEY --name bynk-faults
+  echo
+  echo "The read-only API's key, for tools. Save it, because it can't be read back:"
+  echo
+  echo "  $key"
+  echo
 fi

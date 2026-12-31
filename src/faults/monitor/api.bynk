@@ -1,0 +1,204 @@
+context faults.monitor
+
+consumes bynk { Clock, Logger, Secrets }
+consumes bynk.crypto { Crypto }
+
+// The faults as JSON, to read and never to change, for tools such as an editor. It has a
+// key of its own, READ_KEY, which can't sign in. A copy without one answers 404.
+// Attempts aren't limited, unlike a sign-in's: deploy.sh makes the key, with 256 random
+// bits, so there is nothing to guess.
+
+type FaultState = enum { Open, Fixed, Ignored }
+
+---
+A `.bynk` line, and its address on the web when that is known.
+---
+type Place = {
+	file: String,
+	line: Int,
+	fn: String,
+	url: Option[String],
+}
+
+---
+A fault, without its message: that can hold personal data.
+---
+type FaultEntry = {
+	id: Int,
+	url: String,
+	state: FaultState,
+	worker: String,
+	context: String,
+	handler: String,
+	kind: String,
+	place: Option[Place],
+	sightings: Int,
+	firstSeen: Instant,
+	lastSeen: Instant,
+	firstVersion: Option[String],
+	version: Option[String],
+	builtFrom: Option[String],
+}
+
+---
+A Worker that sends its runs here, and when it was last heard from.
+---
+type WorkerEntry = {
+	name: String,
+	lastHeard: Instant,
+}
+
+---
+Something that went wrong in Bynk Faults itself, so that the list may be missing a fault.
+---
+type TroubleEntry = {
+	kind: String,
+	detail: String,
+	latest: Instant,
+}
+
+type FaultList = {
+	site: String,
+	faults: List[FaultEntry],
+	more: Bool,
+	workers: List[WorkerEntry],
+	troubles: List[TroubleEntry],
+}
+
+type SightingEntry = {
+	at: Instant,
+	version: Option[String],
+	trace: Option[String],
+}
+
+type FaultDetail = {
+	fault: FaultEntry,
+	places: List[Place],
+	latest: List[SightingEntry],
+	message: Option[String],
+}
+
+---
+Which faults are asked for: one Worker's or every one's, and with those that are fixed
+or ignored or without.
+---
+type Asked = {
+	worker: String = "",
+	all: Bool = false,
+}
+
+---
+Whether the fault's message is asked for too.
+---
+type AskedDetail = {
+	message: Bool = false,
+}
+
+fn stateOf(f: Fault) -> FaultState {
+	if f.open == 1 { Open } else if f.ignored == 1 { Ignored } else { Fixed }
+}
+
+fn placeEntry(f: Fault, frame: Frame) -> Place {
+	let commit = f.builtFrom.andThen((b) => commitOf(b))
+	Place {
+		file: frame.file,
+		line: frame.line,
+		fn: frame.fn,
+		url: sourceOf(Sources, f.worker).andThen((s) => commit.map((c) => lineUrl(s, c, frame))),
+	}
+}
+
+fn entryOf(f: Fault) -> FaultEntry {
+	FaultEntry {
+		id: f.id,
+		url: "\(SiteUrl)/faults/\(f.id)",
+		state: stateOf(f),
+		worker: f.worker,
+		context: f.context,
+		handler: f.handler,
+		kind: f.kind,
+		place: f.line.map((n) => placeEntry(f, Frame { fn: f.fn, file: f.file, line: n })),
+		sightings: f.sightings,
+		firstSeen: Instant.fromEpochMillis(f.firstSeen),
+		lastSeen: Instant.fromEpochMillis(f.lastSeen),
+		firstVersion: f.firstVersion,
+		version: f.version,
+		builtFrom: f.builtFrom,
+	}
+}
+
+service api from http {
+	json {
+		options: plain,
+	}
+
+	@cache(noStore: true)
+	on GET("/api/v1/faults") (query: Asked, headers: RequestHeaders)
+		-> Effect[HttpResult[FaultList]]
+		by v: Visitor
+		given Clock, Crypto, Logger, Secrets, Store
+	{
+		let kept <- Secrets.get("READ_KEY")
+		let known <- isKey("READ_KEY", headers.bearer().getOrElse(""), kept)
+		if kept.isNone() {
+			NotFound
+		} else if !known {
+			Unauthorized
+		} else {
+			let now <- Clock.now()
+			let rows <- Store.select[Fault](askedSql(query.worker, query.all))
+			let workers <- Store.select[Watched](watchedSql())
+			let troubles <- Store.select[Trouble](troublesSql(now))
+			// All three or nothing: without the Workers or the troubles, an empty list would
+			// look like good news.
+			let Ok(faults) = rows else { ServiceUnavailable("the database did not answer") }
+			let Ok(heard) = workers else { ServiceUnavailable("the database did not answer") }
+			let Ok(wrong) = troubles else { ServiceUnavailable("the database did not answer") }
+			Ok(FaultList {
+				site: siteLabel(),
+				faults: faults.map((f) => entryOf(f)),
+				more: faults.length() == ListLimit,
+				workers: heard.map((w) => WorkerEntry {
+					name: w.name,
+					lastHeard: Instant.fromEpochMillis(w.lastHeard),
+				}),
+				troubles: wrong.map((t) => TroubleEntry {
+					kind: t.kind,
+					detail: t.detail,
+					latest: Instant.fromEpochMillis(t.latest),
+				}),
+			})
+		}
+	}
+
+	@cache(noStore: true)
+	on GET("/api/v1/faults/:id") (id: Int, query: AskedDetail, headers: RequestHeaders)
+		-> Effect[HttpResult[FaultDetail]]
+		by v: Visitor
+		given Crypto, Logger, Secrets, Store
+	{
+		let kept <- Secrets.get("READ_KEY")
+		let known <- isKey("READ_KEY", headers.bearer().getOrElse(""), kept)
+		if kept.isNone() {
+			NotFound
+		} else if !known {
+			Unauthorized
+		} else {
+			let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
+			let seen <- Store.select[Seen](sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC")
+			let Ok(found) = row else { ServiceUnavailable("the database did not answer") }
+			let Ok(latest) = seen else { ServiceUnavailable("the database did not answer") }
+			let Some(f) = found else { NotFound }
+			Ok(FaultDetail {
+				fault: entryOf(f),
+				places: framesOf(f.stack).filter((x) => inBynk(x)).map((x) => placeEntry(f, x)),
+				latest: latest.map((s) => SightingEntry {
+					at: Instant.fromEpochMillis(s.at),
+					version: s.version,
+					trace: s.trace,
+				}),
+				message: if query.message { Some(f.message) } else { None },
+			})
+		}
+	}
+}

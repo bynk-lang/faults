@@ -26,6 +26,9 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
   cookie. The access key is compared in constant time, has a minimum length
   and a limit on attempts, and no key set lets no one in. No secret appears in
   code, tests, logs or the committed `bynk.toml`.
+- **The read-only API.** Every route needs `READ_KEY`, which never signs in or changes
+  anything, and is off without one. It gives a message only when asked. Tools depend on
+  `/api/v1`: a field may be added there, never renamed or removed.
 - **Grouping.** Two faults are one when they share a Worker, context, handler,
   error type, file and function. The line and the message don't count. A
   change to this splits or merges the faults people already have, so it needs

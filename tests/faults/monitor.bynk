@@ -630,4 +630,117 @@ suite faults.monitor {
 		let rows <- Store.select[Seen](sql"FROM sightings")
 		expect rows.getOrElse([]).isEmpty()
 	}
+
+	fn asReader() -> RequestHeaders {
+		RequestHeaders.of(["Authorization: Bearer a-long-enough-reading-key"])
+	}
+
+	fn listed(r: HttpResult[FaultList]) -> List[FaultEntry] {
+		match r {
+			Ok(list) => list.faults,
+			_ => [],
+		}
+	}
+
+	case "the API lists open faults with their place, and the others when asked" {
+		env {
+			READ_KEY = "a-long-enough-reading-key"
+		}
+		let _ <- collect.trace([run(6, 1000)])
+		let open <- api.GET("/api/v1/faults", Asked {}, asReader()) by Visitor
+		expect listed(open).map((f) => f.state) == [Open]
+		expect listed(open).map((f) => f.url) == ["https://faults.example.com/faults/1"]
+		expect listed(open).map(
+			(f) => f.place.map((p) => "\(p.file):\(p.line)")
+		) == [Some("src/shop/api.bynk:6")]
+		let other <- api.GET("/api/v1/faults", Asked { worker: "blog" }, asReader()) by Visitor
+		expect listed(other).isEmpty()
+		let _ <- Store.run(ignoreSql(1))
+		let none <- api.GET("/api/v1/faults", Asked {}, asReader()) by Visitor
+		expect listed(none).isEmpty()
+		let every <- api.GET("/api/v1/faults", Asked { all: true }, asReader()) by Visitor
+		expect listed(every).map((f) => f.state) == [Ignored]
+	}
+
+	fn detail(r: HttpResult[FaultDetail]) -> FaultDetail {
+		match r {
+			Ok(d) => d,
+			_ => unreachable("the fault is there"),
+		}
+	}
+
+	case "the API gives a fault's message only when asked" {
+		env {
+			READ_KEY = "a-long-enough-reading-key"
+		}
+		let _ <- collect.trace([run(6, 1000), run(6, 2000)])
+		let r <- api.GET("/api/v1/faults/:id", 1, AskedDetail {}, asReader()) by Visitor
+		let plain = detail(r)
+		expect plain.message.isNone()
+		expect plain.latest.length() == 2
+		expect plain.places.map((p) => p.line) == [6]
+		let full <- api.GET(
+			"/api/v1/faults/:id",
+			1,
+			AskedDetail { message: true },
+			asReader()
+		) by Visitor
+		let whole = detail(full)
+		expect whole.message == Some("boom")
+	}
+
+	case "the API is off without a key of its own" {
+		let off <- api.GET("/api/v1/faults", Asked {}, asReader()) by Visitor
+		expect off is NotFound
+	}
+
+	case "a short read key lets no one in" {
+		env {
+			READ_KEY = "short"
+		}
+		let r <- api.GET(
+			"/api/v1/faults",
+			Asked {},
+			RequestHeaders.of(["Authorization: Bearer short"])
+		) by Visitor
+		expect r is Unauthorized
+	}
+
+	case "the API says when the database didn't answer, not that all is well" {
+		env {
+			READ_KEY = "a-long-enough-reading-key"
+		}
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(sql"DROP TABLE sightings")
+		let one <- api.GET("/api/v1/faults/:id", 1, AskedDetail {}, asReader()) by Visitor
+		expect one is ServiceUnavailable(_)
+		let _ <- Store.run(sql"DROP TABLE troubles")
+		let list <- api.GET("/api/v1/faults", Asked {}, asReader()) by Visitor
+		expect list is ServiceUnavailable(_)
+	}
+
+	case "a fault with no `.bynk` line has no place in the API" {
+		env {
+			READ_KEY = "a-long-enough-reading-key"
+		}
+		let _ <- collect.trace([reported("shop.api GET /a faulted", "boom", 1000)])
+		let list <- api.GET("/api/v1/faults", Asked {}, asReader()) by Visitor
+		expect listed(list).map((f) => f.place.isNone()) == [true]
+		let r <- api.GET("/api/v1/faults/:id", 1, AskedDetail {}, asReader()) by Visitor
+		expect detail(r).places.isEmpty()
+	}
+
+	case "a fault's message can't be asked for without the key" {
+		env {
+			READ_KEY = "a-long-enough-reading-key"
+		}
+		let _ <- collect.trace([run(6, 1000)])
+		let r <- api.GET(
+			"/api/v1/faults/:id",
+			1,
+			AskedDetail { message: true },
+			RequestHeaders.empty()
+		) by Visitor
+		expect r is Unauthorized
+	}
 }

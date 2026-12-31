@@ -79,6 +79,17 @@ fn shownSql(worker: String) -> Sql {
 }
 
 ---
+The faults the API lists: only the open ones, unless `all` are asked for.
+---
+fn askedSql(worker: String, all: Bool) -> Sql {
+	sql"""
+	FROM faults
+	WHERE (\(worker) = '' OR worker = \(worker)) AND (open = 1 OR \(all))
+	ORDER BY open DESC, lastSeen DESC LIMIT \(ListLimit)
+	"""
+}
+
+---
 One of a fault's latest sightings.
 ---
 type Seen = {

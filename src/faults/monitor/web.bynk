@@ -27,16 +27,16 @@ address, so a key also has to be too long to guess from many.
 const MinKeyLength: Int = 24
 
 ---
-Whether `attempt` is the access key, `kept`. No key set, or a short one, lets no one in.
+Whether `attempt` is the key kept in the secret `name`. No key set, or a short one, lets
+no one in. An empty attempt is refused first, so that it can't fill the log.
 ---
-fn isAccessKey(attempt: String, kept: Option[Secret]) -> Effect[Bool] given Crypto, Logger {
+fn isKey(name: String, attempt: String, kept: Option[Secret]) -> Effect[Bool] given Crypto, Logger {
 	match kept {
-		None => {
-			let _ <- Logger.error("ACCESS_KEY is not set, so no one can sign in")
+		None => false,
+		Some(secret) => if attempt == "" {
 			false
-		},
-		Some(secret) => if secret.reveal().length() < MinKeyLength {
-			let _ <- Logger.error("ACCESS_KEY is shorter than 24 characters, so no one can sign in")
+		} else if secret.reveal().length() < MinKeyLength {
+			let _ <- Logger.error("\(name) is shorter than 24 characters, so no one can use it")
 			false
 		} else {
 			let expected <- Crypto.digest(Sha256, Bytes.fromUtf8(secret.reveal()))
@@ -99,7 +99,12 @@ service web from http {
 	{
 		// Read here, not in the function, so that the deploy plan lists the secret.
 		let kept <- Secrets.get("ACCESS_KEY")
-		let known <- isAccessKey(body.key, kept)
+		let _ <- if kept.isNone() {
+			Logger.error("ACCESS_KEY is not set, so no one can sign in")
+		} else {
+			Effect.pure(())
+		}
+		let known <- isKey("ACCESS_KEY", body.key, kept)
 		if known {
 			let cookie <- Owner.issue("owner")
 			SeeOther(if body.fault > 0 { "/faults/\(body.fault)" } else { "/" }).withCookie(cookie)
