@@ -63,6 +63,9 @@ Worker's fault at the right `.bynk` line and emailed it.
 - **Replace the access key** by adding `--new-key`. It signs everyone out.
 - **Deploy from CI** only after a first deploy by hand, with its `bynk.deploy.lock`
   committed: a build can't keep the ids of what it creates. Add `--yes --locked`.
+  For [Workers Builds](https://developers.cloudflare.com/workers/ci-cd/builds/configuration/#api-token),
+  make the token under **My Profile**, **API Tokens**: it doesn't take one that belongs to
+  the account. Elsewhere either kind works.
 
 ## What counts as a fault
 
