@@ -13,6 +13,8 @@ The first release will hold everything so far:
 - An email when a fault is new and when a fixed one returns, at most one every five
   minutes, tried again when it can't be sent.
 - Faults marked as fixed, fixed in the next version, or ignored, each with an undo.
+- Links from a fault to its line on GitHub or GitLab, at the commit the Worker was built
+  from (`SOURCES`).
 - The latest 20 sightings of each fault, with their versions and trace ids.
 - A list of the Workers it has heard from, a test fault, and a warning when Bynk Faults
   itself has trouble.

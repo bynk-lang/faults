@@ -31,6 +31,7 @@ type Fault = {
 	firstVersion: Option[String],
 	ignored: Int,
 	fixedVersion: Option[String],
+	builtFrom: Option[String],
 }
 
 ---
@@ -41,15 +42,16 @@ happened before it was marked, or when it comes from the version still without t
 fn upsertSql(s: Sighting) -> Sql {
 	sql"""
 	INSERT INTO faults (worker, context, handler, kind, file, fn, line, message, stack, version, trace,
-		sightings, firstSeen, lastSeen, fixedAt, open, told, firstVersion)
+		sightings, firstSeen, lastSeen, fixedAt, open, told, firstVersion, builtFrom)
 	VALUES (\(s.worker), \(s.context), \(s.handler), \(s.kind), \(s.file), \(s.fn), \(s.line),
 		\(s.message), \(s.stack), \(s.version), \(s.trace), 1, \(s.at.toEpochMillis()), \(s.at.toEpochMillis()),
-		NULL, 1, 0, \(s.version))
+		NULL, 1, 0, \(s.version), \(s.commit))
 	ON CONFLICT (worker, context, handler, kind, file, fn) DO UPDATE SET
 		line = excluded.line,
 		message = excluded.message,
 		stack = excluded.stack,
 		version = excluded.version,
+		builtFrom = excluded.builtFrom,
 		trace = excluded.trace,
 		sightings = sightings + 1,
 		firstSeen = min(firstSeen, excluded.firstSeen),

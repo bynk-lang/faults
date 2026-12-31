@@ -17,3 +17,12 @@ SITE_NAME =
 # The id of the Cloudflare account to deploy to: the one that holds the Workers you
 # want to watch. `npx wrangler whoami` lists yours.
 ACCOUNT_ID =
+
+# Where your Workers' files are on the web, so that a fault links to its line. Put
+# {commit} where the address has a commit or a branch, and end with the folder that
+# holds bynk.toml, unless it is the top one:
+#   https://github.com/you/shop/blob/{commit}/api
+# For Workers in several places, give each its own, separated by spaces:
+#   shop-api=https://github.com/you/shop/blob/{commit} blog=https://…
+# Leave it empty to show no links.
+SOURCES =

@@ -26,6 +26,8 @@ asset mono = "assets/fonts/JetBrainsMono.woff2" at "/fonts/JetBrainsMono.woff2"
 
 const AccountId: String = env(ACCOUNT_ID, "")
 
+const Sources: String = env(SOURCES, "")
+
 fn backLink() -> Html {
 	html"<nav class=\"back\"><a href=\"/\"><span aria-hidden=\"true\">←</span> All faults</a></nav>"
 }
@@ -210,9 +212,35 @@ fn listPage(
 	)
 }
 
-fn frameRow(f: Frame) -> Html {
+---
+One of a fault's own frames, linked to its line at the commit the Worker was built
+from, when both that and where its source is are known.
+---
+fn frameRow(f: Frame, source: Option[String], commit: Option[String]) -> Html {
 	let name = if f.fn == "" { Html.empty() } else { html" <span class=\"soft\">\(f.fn)</span>" }
-	html"<li><code>\(f.file):\(f.line)</code>\(name)</li>"
+	let place = html"<code>\(f.file):\(f.line)</code>"
+	let url = source.andThen((s) => commit.andThen((c) => Href.of(lineUrl(s, c, f))))
+	match url {
+		Some(u) => html"<li><a href=\"\(u)\">\(place)</a>\(name)</li>",
+		None => html"<li>\(place)\(name)</li>",
+	}
+}
+
+---
+The commit the latest sighting's version was built from.
+---
+fn commitPart(builtFrom: Option[String]) -> Html {
+	match builtFrom {
+		Some(b) => {
+			let warning = if b.endsWith("-dirty") {
+				html" <span class=\"soft\">The build also had changes that weren't committed, so a line can differ.</span>"
+			} else {
+				Html.empty()
+			}
+			html"<dt>Commit</dt><dd><code>\(commitOf(b).getOrElse(b))</code>\(warning)</dd>"
+		},
+		None => Html.empty(),
+	}
 }
 
 ---
@@ -259,7 +287,7 @@ fn workerPart(account: String, worker: String) -> Html {
 ---
 The stack: the frames in `.bynk` files, and the whole text folded away.
 ---
-fn stackPart(stack: String) -> Html {
+fn stackPart(stack: String, source: Option[String], commit: Option[String]) -> Html {
 	let own = framesOf(stack).filter((f) => inBynk(f))
 	if stack == "" {
 		html"<p class=\"soft\">This fault has no stack, because it was not an exception.</p>"
@@ -267,7 +295,7 @@ fn stackPart(stack: String) -> Html {
 		let list = if own.isEmpty() {
 			html"<p class=\"soft\">No frame names a <code>.bynk</code> line. A job that returned an error has none. For any other fault, check that the Worker was deployed with its source maps.</p>"
 		} else {
-			html"<ol class=\"stack\">\(Html.join(own.map((f) => frameRow(f))))</ol>"
+			html"<ol class=\"stack\">\(Html.join(own.map((f) => frameRow(f, source, commit))))</ol>"
 		}
 		let whole = Html.join(stack.lines().map((l) => stackLine(l)))
 		if own.isEmpty() {
@@ -353,6 +381,7 @@ fn agentText(f: Fault) -> String {
 		"Kind: \(f.kind)",
 		"Handler: \(handler)",
 		"Worker: \(f.worker), version \(f.version.getOrElse("not known"))",
+		"Commit: \(f.builtFrom.getOrElse("not known"))",
 		"Seen: \(times(f.sightings)), first \(Instant.fromEpochMillis(f.firstSeen).toIso()), latest \(Instant.fromEpochMillis(f.lastSeen).toIso())",
 		"Trace: \(f.trace.getOrElse("not known"))",
 		"",
@@ -387,7 +416,7 @@ fn faultPage(f: Fault, seen: List[Seen], now: Int) -> Html {
 		<h1 class="name">\(f.kind)</h1>
 		<pre>\(f.message)</pre>
 		<h2>Where</h2>
-		\(stackPart(f.stack))
+		\(stackPart(f.stack, sourceOf(Sources, f.worker), f.builtFrom.andThen((b) => commitOf(b))))
 		<h2>Details</h2>
 		<dl>
 			<dt>Handler</dt><dd>\(handler)</dd>
@@ -397,6 +426,7 @@ fn faultPage(f: Fault, seen: List[Seen], now: Int) -> Html {
 			<dt>Latest</dt><dd>\(moment(f.lastSeen, now))</dd>
 			\(tracePart(f.trace))
 			<dt>Version</dt><dd>\(f.version.getOrElse("Not known"))</dd>
+			\(commitPart(f.builtFrom))
 			<dt>First version</dt><dd>\(f.firstVersion.getOrElse("Not known"))</dd>
 		</dl>
 		\(statePart(f))

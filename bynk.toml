@@ -10,6 +10,11 @@ allow = ["bynk.tail", "bynk.html.typed", "bynk.sql.typed", "bynk.crypto", "bynk.
 [build]
 target = "workers"
 
+# Keeps Cloudflare's Issues on for this Worker, so that it can tell you if Bynk Faults
+# itself stops working. You choose who hears of one in the dashboard.
+[workers.observability]
+issues = true
+
 # A watched project names this Worker as `foreign("bynk-faults")`.
 [deploy.workers.bynk-faults]
 contexts = ["faults.monitor"]
@@ -29,3 +34,9 @@ SITE_NAME = ""
 # The Cloudflare account's id, so that a fault can link straight to its Worker.
 # Empty makes Cloudflare ask which account first.
 ACCOUNT_ID = ""
+# Where your Workers' files are on the web, so that a fault links to its line. Put
+# {commit} where the address has a commit or a branch:
+# "https://github.com/you/shop/blob/{commit}". For Workers in several places, give
+# each its own, separated by spaces: "shop-api=https://… shop-web=https://…". Empty
+# shows no links.
+SOURCES = ""
