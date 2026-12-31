@@ -130,6 +130,17 @@ curl -H "Authorization: Bearer $READ_KEY" https://faults.your-domain.com/api/v1/
 | `/api/v1/faults` | The open faults, latest first, at most 200 (`more` says if there may be others). `?worker=shop-api` keeps to one Worker, and `?all=true` adds those fixed or ignored. Also the Workers heard from, and any trouble Bynk Faults has had in the last week. |
 | `/api/v1/faults/12` | One fault, with every `.bynk` line of its stack and its latest 20 sightings. `?message=true` adds its message, which can hold your users' data. |
 
+A Bynk release after 1.5.1 also has an experimental `bynk faults`, which reads them in the
+terminal. Say where your copy is in the project's `bynk.toml`, and put the read key in
+`BYNK_FAULTS_KEY`:
+
+```toml
+[faults]
+url = "https://faults.your-domain.com"
+```
+
+`bynk faults` lists the open faults, and `bynk faults 12` shows one.
+
 The key only reads. It can't sign in or change a fault, and each `--new-read-key` ends the
 one before. A copy without a key answers `404`, and a wrong key gets `401`. If Cloudflare
 Access is in front of your copy, the tool has to pass that too.

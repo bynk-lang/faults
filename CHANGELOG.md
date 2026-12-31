@@ -6,7 +6,8 @@ What changed in each release of Bynk Faults, newest first. To update your copy, 
 ## Not released yet
 
 - A read-only API, `/api/v1/faults`, with a key of its own. Turn it on with
-  `./deploy.sh <folder> --new-read-key`.
+  `./deploy.sh <folder> --new-read-key`. The experimental `bynk faults`, in a Bynk
+  release after 1.5.1, reads it.
 
 ## 0.1.0 (31 December 2026)
 
