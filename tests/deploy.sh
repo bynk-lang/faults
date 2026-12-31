@@ -20,7 +20,7 @@ cat > "$tmp/bin/npx" <<'SH'
 { echo "npx: $*"; cat; echo; } >> "$FAKE_LOG"
 SH
 chmod +x "$tmp/bin/"*
-export PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/log"
+export PATH="$tmp/bin:$PATH" FAKE_LOG="$tmp/log" CLOUDFLARE_API_TOKEN=a-token
 copy="$tmp/my copy"
 
 fail() { echo "FAILED: $*" >&2; [ ! -f "$tmp/out" ] || cat "$tmp/out" >&2; exit 1; }
@@ -52,6 +52,7 @@ change SOURCES "SOURCES = https://git.shop.test/shop"; refused "a source with no
 change SOURCES "SOURCES = git.shop.test/{commit}"; refused "a source that isn't https"
 settings; echo "ALERT_CC = me@shop.test" >> "$copy/settings"; refused "an unknown setting"; says "line 9"
 settings; echo "ALERT_TO = you@shop.test" >> "$copy/settings"; refused "a setting set twice"
+settings; CLOUDFLARE_API_TOKEN="" refused "no API token"; says "CLOUDFLARE_API_TOKEN"
 settings; FAKE_VERSION=1.1.9 refused "an old Bynk"; says "or later"
 
 settings

@@ -21,6 +21,11 @@ Worker's fault at the right `.bynk` line and emailed it.
   without one, make `SITE_URL` the Worker's `workers.dev` address.
 - [Email Sending](https://developers.cloudflare.com/email-service/) on a domain
   in that account, for the emails.
+- A [Cloudflare API token](https://developers.cloudflare.com/fundamentals/api/get-started/create-token/)
+  for that account, in `CLOUDFLARE_API_TOKEN`. Being signed in with Wrangler isn't
+  enough, because the deploy checks the email domain with Cloudflare's API. It needs
+  Workers Scripts Edit, D1 Edit and Email Sending Read, and on the domain's zone, Zone
+  Read and Workers Routes Edit.
 
 ## Set it up
 
@@ -30,6 +35,7 @@ Worker's fault at the right `.bynk` line and emailed it.
    ```sh
    git clone https://github.com/bynk-lang/faults
    cd faults
+   export CLOUDFLARE_API_TOKEN=…
    ./deploy.sh ../my-faults
    ```
 
@@ -137,6 +143,10 @@ bynk test .
 bynk fmt --check .
 tests/deploy.sh
 ```
+
+`tests/probe` is a Worker that fails on purpose, to try a copy with. Deploy it to the
+copy's account with `bynk deploy tests/probe`, open `/overflow/99999999999` and
+`/answered/1` on it, then delete it with `npx wrangler delete --name faults-trial-probe`.
 
 A local run shows lines of generated JavaScript. Cloudflare maps them to `.bynk`
 lines for deployed Workers.

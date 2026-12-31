@@ -83,6 +83,10 @@ for value in "$alert_to" "$alert_from" "$site_url"; do
 done
 [ -z "$wrong" ] || fail "$settings needs changing:$wrong"
 
+# Wrangler's own sign-in can't read a domain's Email Sending settings, which the deploy checks.
+[ -n "${CLOUDFLARE_API_TOKEN:-}" ] || [ "$dry_run" = true ] \
+  || fail "set CLOUDFLARE_API_TOKEN to an API token for that account (README.md lists what it needs)"
+
 command -v bynk > /dev/null || fail "Bynk isn't installed: see https://bynk-lang.dev"
 needs=$(cat "$here/BYNK_VERSION")
 has=$(bynk --version | awk '{ print $2 }')
