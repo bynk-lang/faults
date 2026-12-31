@@ -155,6 +155,8 @@ service web from http {
 		let _ <- Store.run(
 			sql"DELETE FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
 		)
+		// The new test can get the old one's id, and its sightings with it.
+		let _ <- Store.run(forgetSightingsSql())
 		do note(testSighting(now))
 		let _ <- post()
 		let row <- Store.firstAs[Fault](
