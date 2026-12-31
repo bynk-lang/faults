@@ -28,12 +28,14 @@ const MinKeyLength: Int = 24
 
 ---
 Whether `attempt` is the key kept in the secret `name`. No key set, or a short one, lets
-no one in.
+no one in. An empty attempt is refused first, so that it can't fill the log.
 ---
 fn isKey(name: String, attempt: String, kept: Option[Secret]) -> Effect[Bool] given Crypto, Logger {
 	match kept {
 		None => false,
-		Some(secret) => if secret.reveal().length() < MinKeyLength {
+		Some(secret) => if attempt == "" {
+			false
+		} else if secret.reveal().length() < MinKeyLength {
 			let _ <- Logger.error("\(name) is shorter than 24 characters, so no one can use it")
 			false
 		} else {

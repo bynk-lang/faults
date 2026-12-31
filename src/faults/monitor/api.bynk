@@ -149,23 +149,25 @@ service api from http {
 			let rows <- Store.select[Fault](askedSql(query.worker, query.all))
 			let workers <- Store.select[Watched](watchedSql())
 			let troubles <- Store.select[Trouble](troublesSql(now))
-			match rows {
-				Ok(faults) => Ok(FaultList {
-					site: siteLabel(),
-					faults: faults.map((f) => entryOf(f)),
-					more: faults.length() == ListLimit,
-					workers: workers.getOrElse([]).map((w) => WorkerEntry {
-						name: w.name,
-						lastHeard: Instant.fromEpochMillis(w.lastHeard),
-					}),
-					troubles: troubles.getOrElse([]).map((t) => TroubleEntry {
-						kind: t.kind,
-						detail: t.detail,
-						latest: Instant.fromEpochMillis(t.latest),
-					}),
+			// All three or nothing: without the Workers or the troubles, an empty list would
+			// look like good news.
+			let Ok(faults) = rows else { ServiceUnavailable("the database did not answer") }
+			let Ok(heard) = workers else { ServiceUnavailable("the database did not answer") }
+			let Ok(wrong) = troubles else { ServiceUnavailable("the database did not answer") }
+			Ok(FaultList {
+				site: siteLabel(),
+				faults: faults.map((f) => entryOf(f)),
+				more: faults.length() == ListLimit,
+				workers: heard.map((w) => WorkerEntry {
+					name: w.name,
+					lastHeard: Instant.fromEpochMillis(w.lastHeard),
 				}),
-				Err(_) => ServiceUnavailable("the database did not answer"),
-			}
+				troubles: wrong.map((t) => TroubleEntry {
+					kind: t.kind,
+					detail: t.detail,
+					latest: Instant.fromEpochMillis(t.latest),
+				}),
+			})
 		}
 	}
 
@@ -183,28 +185,20 @@ service api from http {
 			Unauthorized
 		} else {
 			let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
-			match row {
-				Ok(Some(f)) => {
-					let seen <- Store.select[Seen](
-						sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC"
-					)
-					Ok(FaultDetail {
-						fault: entryOf(f),
-						places: framesOf(f.stack).filter((x) => inBynk(x)).map((x) => placeEntry(
-							f,
-							x
-						)),
-						latest: seen.getOrElse([]).map((s) => SightingEntry {
-							at: Instant.fromEpochMillis(s.at),
-							version: s.version,
-							trace: s.trace,
-						}),
-						message: if query.message { Some(f.message) } else { None },
-					})
-				},
-				Ok(None) => NotFound,
-				Err(_) => ServiceUnavailable("the database did not answer"),
-			}
+			let seen <- Store.select[Seen](sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC")
+			let Ok(found) = row else { ServiceUnavailable("the database did not answer") }
+			let Ok(latest) = seen else { ServiceUnavailable("the database did not answer") }
+			let Some(f) = found else { NotFound }
+			Ok(FaultDetail {
+				fault: entryOf(f),
+				places: framesOf(f.stack).filter((x) => inBynk(x)).map((x) => placeEntry(f, x)),
+				latest: latest.map((s) => SightingEntry {
+					at: Instant.fromEpochMillis(s.at),
+					version: s.version,
+					trace: s.trace,
+				}),
+				message: if query.message { Some(f.message) } else { None },
+			})
 		}
 	}
 }
