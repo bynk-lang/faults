@@ -13,7 +13,7 @@ Worker's fault at the right `.bynk` line and emailed it.
 
 ## What you need
 
-- Bynk 1.5.0 or later, to deploy it. The Workers it watches can be on an older one, but
+- Bynk 1.5.1 or later, to deploy it. The Workers it watches can be on an older one, but
   those built with 1.4.0 or later tell it more.
 - Workers Paid, in the account that holds the Workers you want to watch.
   Cloudflare delivers failed runs only within one account.
@@ -109,11 +109,9 @@ Set `SOURCES` in `settings` to where your Workers' files are on the web, and eac
 SOURCES = https://github.com/you/shop/blob/{commit}
 ```
 
-GitHub and GitLab addresses both work. It needs Workers, and Bynk
-Faults itself, deployed by the release of Bynk after 1.5.0 or a later one, from a Git
-checkout: until then Cloudflare tells Bynk Faults no commit
-([bynk#5767](https://github.com/bynk-lang/bynk/issues/5767)), and no line is a link. A run
-that Cloudflare stopped at a limit never has one. When a build had changes that weren't committed, the
+GitHub and GitLab addresses both work. It needs Workers deployed
+by `bynk deploy` 1.5.1 or later, from a Git checkout: an older one doesn't say which commit
+it is. A run that Cloudflare stopped at a limit never does. When a build had changes that weren't committed, the
 page says so, because a line can then differ.
 
 ## How faults are grouped
