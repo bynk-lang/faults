@@ -13,7 +13,8 @@ Worker's fault at the right `.bynk` line and emailed it.
 
 ## What you need
 
-- Bynk 1.3.0 or later.
+- Bynk 1.5.0 or later, to deploy it. The Workers it watches can be on an older one, but
+  those built with 1.4.0 or later tell it more.
 - Workers Paid, in the account that holds the Workers you want to watch.
   Cloudflare delivers failed runs only within one account.
 - A domain in that account to serve it on, such as `faults.your-domain.com`. To do
@@ -66,8 +67,8 @@ Worker's fault at the right `.bynk` line and emailed it.
 - A queue message or an event that was refused, could not be read, or was
   dead-lettered.
 - A run that Cloudflare stopped for its CPU time or memory.
-
-A fault in an inbound email handler is not seen yet: Bynk only logs it.
+- A fault in an inbound email handler, from a Worker built with Bynk 1.4.0 or later.
+  Before that, Bynk only logged it.
 
 ## Emails
 
@@ -75,8 +76,9 @@ Faults that turn up together are sent in one email, and no two emails are less t
 five minutes apart, so a bad deploy doesn't fill your inbox. An email that Cloudflare
 refuses is tried again every five minutes until it goes, and the front page says why.
 
-For the case where Bynk Faults can't run at all, watch it from outside with
-[Workers Issues](https://developers.cloudflare.com/workers/observability/issues/).
+For the case where Bynk Faults can't run at all, Cloudflare watches it from outside:
+[Issues](https://developers.cloudflare.com/workers/observability/issues/) is on for its
+Worker. Choose who hears of one in Cloudflare's dashboard.
 
 ## Working through faults
 
@@ -88,6 +90,19 @@ For the case where Bynk Faults can't run at all, watch it from outside with
 Each can be undone. A fault's page lists its latest 20 sightings with their versions
 and trace ids, and has a text to copy to a coding agent, with or without the message.
 
+## Links to the source
+
+Set `SOURCES` in `settings` to where your Workers' files are on the web, and each
+`.bynk` line of a fault links to that line, at the commit the Worker was built from:
+
+```
+SOURCES = https://github.com/you/shop/blob/{commit}
+```
+
+GitHub and GitLab addresses both work. It needs Workers deployed by `bynk deploy` 1.4.0
+or later, from a Git checkout. When a build had changes that weren't committed, the
+page says so, because a line can then differ.
+
 ## How faults are grouped
 
 Two faults are the same when they share a Worker, a context, a handler, an error
@@ -98,9 +113,12 @@ A scheduled job that answers `Err` is a fault too, listed under its schedule and
 service. It has no `.bynk` line, and Bynk leaves out the error's text because it
 can hold personal data, so log the reason in the job itself.
 
-A `500` without an exception, and a run stopped for its CPU time or memory, have no
-line and no declared route. They are listed under the method and path that were asked
-for, with every part that could be a value replaced: `GET /orders/:value`.
+A `500` without an exception has no line. It is listed under its declared route,
+`shop.api GET /orders/:id`, when the Worker was built with Bynk 1.4.0 or later.
+
+For an older Worker, and for a run stopped for its CPU time or memory, only the method
+and path that were asked for are known. Every part that could be a value is replaced:
+`GET /orders/:value`.
 
 ## What it keeps
 

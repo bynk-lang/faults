@@ -81,6 +81,35 @@ fn inBynk(frame: Frame) -> Bool {
 }
 
 ---
+The commit in what a version was built from, without the `-dirty` that says the build
+had changes of its own. `None` for anything that isn't a commit.
+---
+fn commitOf(builtFrom: String) -> Option[String] {
+	builtFrom.findRegex("^([0-9a-f]{7,64})(?:-dirty)?$").andThen((g) => g.get(1)).andThen((c) => c)
+}
+
+---
+Where a Worker's files are on the web, from the `SOURCES` setting: addresses with
+`{commit}` in them, separated by spaces. One that starts `<worker>=` is for that
+Worker only, and goes before one for every Worker.
+---
+fn sourceOf(sources: String, worker: String) -> Option[String] {
+	let entries = sources.split(" ")
+	let own = entries.find((e) => e.startsWith("\(worker)=https://")).map((e) => e.slice(
+		worker.length() + 1,
+		e.length()
+	))
+	own.orElse(() => entries.find((e) => e.startsWith("https://")))
+}
+
+---
+The address of a frame's line at `commit`, in the form that GitHub and GitLab share.
+---
+fn lineUrl(source: String, commit: String, frame: Frame) -> String {
+	"\(source.replaceRegex("/$", "").split("{commit}").join(commit))/\(frame.file)#L\(frame.line)"
+}
+
+---
 Where a fault happened: the innermost frame in a `.bynk` file.
 ---
 fn placeOf(stack: String) -> Option[Frame] {

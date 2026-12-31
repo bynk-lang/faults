@@ -213,13 +213,15 @@ suite faults.monitor {
 
 	case "the whole stack marks its .bynk lines, and is open when it has none" {
 		let mixed = stackPart(
-			"Error: <b>\n    at pick (src/shop/api.bynk:6:3)\n    at run (index.js:1:1)"
+			"Error: <b>\n    at pick (src/shop/api.bynk:6:3)\n    at run (index.js:1:1)",
+			None,
+			None
 		).toString()
 		expect mixed.contains("<mark>    at pick (src/shop/api.bynk:6:3)</mark>")
 		expect !mixed.contains("<mark>    at run")
 		expect !mixed.contains("<b>")
 		expect !mixed.contains("<details open>")
-		let none = stackPart("Error: x\n    at run (index.js:1:1)").toString()
+		let none = stackPart("Error: x\n    at run (index.js:1:1)", None, None).toString()
 		expect !none.contains("<mark>")
 		expect none.contains("<details open>")
 	}
@@ -392,6 +394,56 @@ suite faults.monitor {
 		])
 		let faults <- all()
 		expect faults.map((f) => f.message) == ["the store is down"]
+	}
+
+	case "an answered 500 is listed under the route Bynk logged, with the handler's own error" {
+		let line = TraceLog {
+			level: LevelError,
+			message: "shop.api GET /orders/:id answered 500 trace=0123456789abcdef0123456789abcdef",
+		}
+		let _ <- collect.trace([
+			answered(
+				500,
+				"GET",
+				"/orders/a",
+				[TraceLog { level: LevelError, message: "the store is down" }, line]
+			),
+			answered(500, "GET", "/orders/b/", [line]),
+		])
+		let faults <- all()
+		expect faults.map(
+			(f) => "\(handlerOf(f)), \(f.sightings)"
+		) == ["shop.api GET /orders/:id, 2"]
+		expect faults.map((f) => f.message) == ["The handler answered 500 and logged no error."]
+		expect quietMessage(answered(
+			500,
+			"GET",
+			"/",
+			[TraceLog { level: LevelError, message: "the store is down" }, line]
+		)) == "the store is down"
+	}
+
+	case "a fault in an email handler is named by its address" {
+		let origin = originOf("email help@shop.test: handler faulted (TypeError)")
+		expect origin.map((o) => "\(o.context)|\(o.handler)") == Some("|email help@shop.test")
+	}
+
+	case "a fault's own frame links to its line, when its commit and source are known" {
+		let source = Some("https://git.example/shop/blob/{commit}")
+		let commit = Some("0123456789abcdef")
+		let linked = stackPart(stackAt(6), source, commit).toString()
+		expect linked.contains(
+			"<a href=\"https://git.example/shop/blob/0123456789abcdef/src/shop/api.bynk#L6\">"
+		)
+		expect !stackPart(stackAt(6), source, None).toString().contains("href")
+		expect !stackPart(stackAt(6), None, commit).toString().contains("href")
+	}
+
+	case "the page shows the commit, and that a build had changes of its own" {
+		let _ <- collect.trace([{ ...run(6, 1000), commit: Some("0123456789abcdef-dirty") }])
+		let r <- web.GET("/faults/:id", 1) by Owner("owner")
+		expect markup(r).contains("<code>0123456789abcdef</code>")
+		expect markup(r).contains("The build also had changes")
 	}
 
 	case "a part of a path that could be a value is not kept" {

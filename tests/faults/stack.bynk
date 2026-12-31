@@ -27,6 +27,29 @@ suite faults.stack {
 		expect placeOf(stack) == Some(Frame { fn: "pick", file: "src/shop/api.bynk", line: 6 })
 	}
 
+	case "a Worker's own source goes before the one for every Worker" {
+		let sources = "https://a.test/{commit} blog=https://b.test/{commit}/site/"
+		let frame = Frame {
+			fn: "",
+			file: "src/x.bynk",
+			line: 3,
+		}
+		expect sourceOf(sources, "shop").map(
+			(s) => lineUrl(s, "abc1234", frame)
+		) == Some("https://a.test/abc1234/src/x.bynk#L3")
+		expect sourceOf(sources, "blog").map(
+			(s) => lineUrl(s, "abc1234", frame)
+		) == Some("https://b.test/abc1234/site/src/x.bynk#L3")
+		expect sourceOf("blog=https://b.test/{commit}", "shop") == None
+		expect sourceOf("", "shop") == None
+	}
+
+	case "only a commit is a commit" {
+		expect commitOf("0123456789abcdef-dirty") == Some("0123456789abcdef")
+		expect commitOf("main") == None
+		expect commitOf("0123456/../x") == None
+	}
+
 	case "an unmapped stack has no place" {
 		expect placeOf("Error: x\n    at pick (index.js:1039:10)") == None
 	}

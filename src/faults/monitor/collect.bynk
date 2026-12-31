@@ -19,6 +19,7 @@ type Sighting = {
 	message: String,
 	stack: String,
 	version: Option[String],
+	commit: Option[String],
 	trace: Option[String],
 	at: Instant,
 }
@@ -66,13 +67,19 @@ fn subscriberOf(name: String) -> Origin {
 The context and handler from a logged line: `shop.api GET /orders/:id faulted …`,
 which gives the declared route and never the request's own path, or
 `queue orders threw …`, which names no context, or an event delivery, whose
-fields name its subscriber, or a scheduled job (`cronOf`).
+fields name its subscriber, or `email help@shop.test: handler faulted …`, or a
+scheduled job (`cronOf`).
 ---
 fn originOf(message: String) -> Option[Origin] {
 	match cronOf(message) {
 		Some(job) => Some(job),
 		None => if message.startsWith("EventDelivery faulted") {
 			message.findRegex("\"subscriber\":\"([^\"]+)\"").map((g) => subscriberOf(group(g, 1)))
+		} else if message.startsWith("email ") {
+			message.findRegex("^(email \\S+): handler faulted").map((g) => Origin {
+				context: "",
+				handler: group(g, 1),
+			})
 		} else {
 			handlerIn(message)
 		},
@@ -202,6 +209,34 @@ fn requested(request: Option[TraceRequest]) -> Origin {
 }
 
 ---
+The context and declared route in the line Bynk logs when a handler answers `500`.
+A Worker built before Bynk 1.4 logs no such line.
+---
+fn answeredIn(message: String) -> Option[Origin] {
+	message.findRegex("^(\\S+) (.+) answered 500(?: trace=[0-9a-f]+)?$").map((g) => Origin {
+		context: group(g, 1),
+		handler: group(g, 2),
+	})
+}
+
+---
+The errors a run logged, without the line Bynk adds for an answered `500`.
+---
+fn ownErrors(logs: List[TraceLog]) -> List[String] {
+	logs
+		.filter((l) => l.level == LevelError)
+		.map((l) => l.message)
+		.filter((m) => answeredIn(m).isNone())
+}
+
+---
+The declared route of a `500` the handler answered itself.
+---
+fn answeredBy(logs: List[TraceLog]) -> Option[Origin] {
+	logs.filter((l) => l.level == LevelError).filterMap((l) => answeredIn(l.message)).last()
+}
+
+---
 What a run with no exception still says went wrong: the limit that ended it, a
 failure Cloudflare gave no details of, or a 500 the handler answered itself. A 503
 is left out, because a handler often means it.
@@ -213,7 +248,10 @@ fn quietFault(event: TraceEvent) -> Option[Described] {
 		OutcomeExceededMemory => Some(Described { kind: "Out of memory", origin: origin }),
 		OutcomeException => Some(Described { kind: "Failed run", origin: origin }),
 		_ => if event.status.any((n) => n == 500) {
-			Some(Described { kind: "Answered 500", origin: origin })
+			Some(Described {
+				kind: "Answered 500",
+				origin: answeredBy(event.logs).getOrElse(origin),
+			})
 		} else {
 			None
 		},
@@ -221,18 +259,17 @@ fn quietFault(event: TraceEvent) -> Option[Described] {
 }
 
 ---
-The message of a fault that has no exception: the last error the run logged, or
-what is known without one.
+The message of a fault that has no exception: the last error the run logged itself,
+or what is known without one.
 ---
 fn quietMessage(event: TraceEvent) -> String {
-	let logged = event.logs.filter((l) => l.level == LevelError).map((l) => l.message)
 	let otherwise = match event.outcome {
 		OutcomeExceededCpu => "Cloudflare stopped the run at its limit.",
 		OutcomeExceededMemory => "Cloudflare stopped the run at its limit.",
 		OutcomeException => "Cloudflare reported a failed run and gave no exception.",
 		_ => "The handler answered 500 and logged no error.",
 	}
-	logged.last().getOrElse(otherwise)
+	ownErrors(event.logs).last().getOrElse(otherwise)
 }
 
 ---
@@ -261,6 +298,7 @@ fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 			message: e.message,
 			stack: stack,
 			version: event.version,
+			commit: event.commit,
 			trace: trace,
 			at: e.at.getOrElse(at),
 		}
@@ -279,6 +317,7 @@ fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 					message: quietMessage(event),
 					stack: "",
 					version: event.version,
+					commit: event.commit,
 					trace: trace,
 					at: at,
 				},

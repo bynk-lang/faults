@@ -31,7 +31,8 @@ passed() { grep -qF -- "$1" "$FAKE_LOG" || { cat "$FAKE_LOG" >&2; fail "bynk was
 settings() {
   printf '%s\n' "# mine" "" "ALERT_TO = me@shop.test" "ALERT_FROM=faults@shop.test" \
     "SITE_URL = https://faults.shop.test/" "SITE_NAME = Shop & co | staging" \
-    "ACCOUNT_ID = 0123456789abcdef0123456789abcdef" > "$copy/settings"
+    "ACCOUNT_ID = 0123456789abcdef0123456789abcdef" \
+    "SOURCES = https://git.shop.test/shop/blob/{commit}/ blog=https://git.shop.test/blog/blob/{commit}" > "$copy/settings"
 }
 change() { settings; awk -v from="$1" -v to="$2" 'index($0, from) == 1 { print to; next } { print }' "$copy/settings" > "$tmp/s"; mv "$tmp/s" "$copy/settings"; }
 
@@ -47,7 +48,9 @@ change ALERT_TO "ALERT_TO ="; refused "no address"
 change SITE_URL "SITE_URL = https://shop.test/faults"; refused "a path"
 change SITE_NAME 'SITE_NAME = a "quoted" name'; refused "a quotation mark"
 change ACCOUNT_ID "ACCOUNT_ID = shop"; refused "an account's name"
-settings; echo "ALERT_CC = me@shop.test" >> "$copy/settings"; refused "an unknown setting"; says "line 8"
+change SOURCES "SOURCES = https://git.shop.test/shop"; refused "a source with no {commit}"
+change SOURCES "SOURCES = git.shop.test/{commit}"; refused "a source that isn't https"
+settings; echo "ALERT_CC = me@shop.test" >> "$copy/settings"; refused "an unknown setting"; says "line 9"
 settings; echo "ALERT_TO = you@shop.test" >> "$copy/settings"; refused "a setting set twice"
 settings; FAKE_VERSION=1.1.9 refused "an old Bynk"; says "or later"
 
@@ -69,6 +72,7 @@ passed 'ALERT_TO = "me@shop.test"'
 passed 'SITE_URL = "https://faults.shop.test"'
 passed 'SITE_NAME = "Shop & co | staging"'
 passed 'account: 0123456789abcdef0123456789abcdef'
+passed 'SOURCES = "https://git.shop.test/shop/blob/{commit}/ blog=https://git.shop.test/blog/blob/{commit}"'
 passed "workers_dev = false"
 key=$(sed -n 's/^key: //p' "$FAKE_LOG")
 [ "${#key}" = 64 ] || fail "the access key is ${#key} characters"
