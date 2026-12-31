@@ -3,9 +3,9 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
-## Not released yet
+## 0.1.0 (31 December 2026)
 
-The first release will hold everything so far:
+The first release. It needs Bynk 1.5.1 or later.
 
 - Faults of your Bynk Workers, grouped and shown at their `.bynk` line: exceptions,
   answers of `500`, failed jobs, refused or unreadable queue messages, and runs that
