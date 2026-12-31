@@ -1,0 +1,15 @@
+# A Worker that fails on purpose, to try a copy of Bynk Faults with. See "Work on it"
+# in the README.
+[project]
+name = "faults-trial-probe"
+version = "0.1.0"
+
+[build]
+target = "workers"
+
+[deploy.workers.faults-trial-probe]
+contexts = ["probe"]
+name = "faults-trial-probe"
+
+[deploy]
+tail_consumers = ["foreign(\"bynk-faults\")"]

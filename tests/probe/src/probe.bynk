@@ -1,0 +1,20 @@
+context probe
+
+consumes bynk { Logger }
+
+service web from http {
+	// Faults on this line, past the largest whole number.
+	on GET("/overflow/:n") (n: Int) -> Effect[HttpResult[Int]] by v: Visitor {
+		Ok(squared(n))
+	}
+
+	// Answers 500 itself, after logging why.
+	on GET("/answered/:id") (id: String) -> Effect[HttpResult[String]] by v: Visitor given Logger {
+		do Logger.error("the probe answered 500 on purpose")
+		ServerError("on purpose")
+	}
+}
+
+fn squared(n: Int) -> Int {
+	n * n
+}

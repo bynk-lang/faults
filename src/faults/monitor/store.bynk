@@ -88,16 +88,33 @@ type Seen = {
 }
 
 ---
-Keeps a sighting in the slot of the fault's oldest, so that 20 are kept. `upsertSql`
-has counted it, so its slot is new each time.
+Keeps a sighting, in a slot after all of its fault's others. One statement finds the
+slot and takes it, so two sightings at the same moment can't get the same one.
 ---
 fn seenSql(s: Sighting) -> Sql {
 	sql"""
-	INSERT OR REPLACE INTO sightings (fault, slot, at, version, trace)
-	SELECT id, sightings % 20, \(s.at.toEpochMillis()), \(s.version), \(s.trace)
+	INSERT INTO sightings (fault, slot, at, version, trace)
+	SELECT id, (SELECT coalesce(max(slot), 0) + 1 FROM sightings WHERE fault = faults.id),
+		\(s.at.toEpochMillis()), \(s.version), \(s.trace)
 	FROM faults
 	WHERE worker = \(s.worker) AND context = \(s.context) AND handler = \(s.handler)
 		AND kind = \(s.kind) AND file = \(s.file) AND fn = \(s.fn)
+	"""
+}
+
+---
+Forgets all but the latest 20 sightings of a fault.
+---
+fn trimSql(s: Sighting) -> Sql {
+	sql"""
+	WITH mine AS (
+		SELECT sightings.fault, slot, at FROM sightings JOIN faults ON faults.id = sightings.fault
+		WHERE worker = \(s.worker) AND context = \(s.context) AND handler = \(s.handler)
+			AND kind = \(s.kind) AND file = \(s.file) AND fn = \(s.fn)
+	)
+	DELETE FROM sightings WHERE (fault, slot) IN (
+		SELECT fault, slot FROM mine ORDER BY at DESC, slot DESC LIMIT -1 OFFSET 20
+	)
 	"""
 }
 
@@ -248,6 +265,7 @@ fn note(s: Sighting) -> Effect[()] given Clock, Logger, Store {
 	match stored {
 		Ok(_) => {
 			let _ <- Store.run(seenSql(s))
+			let _ <- Store.run(trimSql(s))
 		},
 		Err(_) => admit("store", "A fault in \(s.worker) was not stored."),
 	}
