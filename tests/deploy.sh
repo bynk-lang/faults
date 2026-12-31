@@ -98,6 +98,17 @@ says "$(sed -n '/put ACCESS_KEY/{n;p;}' "$FAKE_LOG")"
 session=$(sed -n '/put SESSION_KEY/{n;p;}' "$FAKE_LOG")
 [[ "$session" =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "the session key is not 32 bytes in base64url"
 
+deployed || fail "an update"
+if grep -q "READ_KEY" "$FAKE_LOG"; then fail "an update made a read key"; fi
+run "$copy" --dry-run --new-read-key || fail "a dry run with a new read key"
+if grep -q "READ_KEY" "$FAKE_LOG"; then fail "a dry run stored a read key"; fi
+deployed --new-read-key || fail "a new read key"
+passed "npx: --yes wrangler secret put READ_KEY --name bynk-faults"
+read_key=$(sed -n '/put READ_KEY/{n;p;}' "$FAKE_LOG")
+[ "${#read_key}" = 64 ] || fail "the read key is ${#read_key} characters"
+says "$read_key"
+if grep -q "ACCESS_KEY" "$FAKE_LOG"; then fail "a new read key replaced the access key"; fi
+
 change SITE_URL "SITE_URL = https://bynk-faults.shop.workers.dev"
 deployed || fail "a workers.dev address"
 if grep -qE "workers_dev|custom_domains" "$FAKE_LOG"; then fail "a workers.dev copy was given a domain"; fi

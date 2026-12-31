@@ -1,6 +1,7 @@
 suite faults.monitor as system {
 	env {
 		ACCESS_KEY = "a-long-enough-access-key"
+		READ_KEY = "a-long-enough-reading-key"
 	}
 
 	case "the key signs in through the real form" {
@@ -38,5 +39,33 @@ suite faults.monitor as system {
 		let _ <- web.POST("/sign-in", SignIn { key: "wrong" }) by Visitor
 		let r <- web.POST("/sign-in", SignIn { key: "a-long-enough-access-key" }) by Visitor
 		expect r is TooManyRequests(_)
+	}
+
+	case "the API needs its own key, which the access key isn't" {
+		let none <- api.GET("/api/v1/faults", Asked {}, RequestHeaders.empty()) by Visitor
+		expect none is Unauthorized
+		let wrong <- api.GET(
+			"/api/v1/faults",
+			Asked {},
+			RequestHeaders.of(["Authorization: Bearer a-long-enough-access-key"])
+		) by Visitor
+		expect wrong is Unauthorized
+		let one <- api.GET(
+			"/api/v1/faults/:id",
+			1,
+			AskedDetail {},
+			RequestHeaders.empty()
+		) by Visitor
+		expect one is Unauthorized
+	}
+
+	case "the API's key reads the list, and doesn't sign in" {
+		let key = RequestHeaders.of(["Authorization: Bearer a-long-enough-reading-key"])
+		let list <- api.GET("/api/v1/faults", Asked {}, key) by Visitor
+		expect list is Ok(_)
+		let gone <- api.GET("/api/v1/faults/:id", 1, AskedDetail {}, key) by Visitor
+		expect gone is NotFound
+		let r <- web.POST("/sign-in", SignIn { key: "a-long-enough-reading-key" }) by Visitor
+		expect r is Forbidden
 	}
 }
