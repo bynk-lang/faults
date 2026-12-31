@@ -521,6 +521,8 @@ suite faults.monitor {
 		expect Alerts.send called 2 times
 		let faults <- all()
 		expect faults.map((f) => f.kind) == ["Test fault"]
+		let rows <- Store.select[Seen](sql"FROM sightings")
+		expect rows.getOrElse([]).length() == 1
 	}
 
 	case "a fault fixed in the next version stays shut for the old one" {
@@ -571,6 +573,20 @@ suite faults.monitor {
 		expect seen.length() == 20
 		expect seen.first().map((s) => s.at) == Some(25000)
 		expect seen.last().map((s) => s.at) == Some(6000)
+	}
+
+	case "the oldest sighting goes first in a copy that kept them in a ring" {
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(sql"""
+			WITH RECURSIVE n(i) AS (SELECT 6 UNION ALL SELECT i + 1 FROM n WHERE i < 25)
+			INSERT OR REPLACE INTO sightings (fault, slot, at) SELECT 1, i % 20, i * 1000 FROM n
+		""")
+		let _ <- collect.trace([run(6, 26000)])
+		let rows <- Store.select[Seen](sql"FROM sightings WHERE fault = 1 ORDER BY at DESC")
+		let seen = rows.getOrElse([])
+		expect seen.length() == 20
+		expect seen.first().map((s) => s.at) == Some(26000)
+		expect seen.last().map((s) => s.at) == Some(7000)
 	}
 
 	case "two sightings at the same moment are both kept" {
