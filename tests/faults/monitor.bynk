@@ -573,6 +573,17 @@ suite faults.monitor {
 		expect seen.last().map((s) => s.at) == Some(6000)
 	}
 
+	case "two sightings at the same moment are both kept" {
+		let _ <- collect.trace([run(6, 1000)])
+		let twin = testSighting(Instant.fromEpochMillis(2000))
+		let _ <- Store.run(upsertSql(twin))
+		let _ <- Store.run(upsertSql(twin))
+		let _ <- Store.run(seenSql(twin))
+		let _ <- Store.run(seenSql(twin))
+		let rows <- Store.select[Seen](sql"FROM sightings WHERE at = 2000")
+		expect rows.getOrElse([]).length() == 2
+	}
+
 	case "the list can show one Worker's faults" {
 		let _ <- collect.trace([
 			run(6, 1000),

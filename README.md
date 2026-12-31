@@ -35,7 +35,7 @@ Worker's fault at the right `.bynk` line and emailed it.
    ```sh
    git clone https://github.com/bynk-lang/faults
    cd faults
-   export CLOUDFLARE_API_TOKEN=…
+   export CLOUDFLARE_API_TOKEN=…   # the token described above
    ./deploy.sh ../my-faults
    ```
 
@@ -52,7 +52,8 @@ Worker's fault at the right `.bynk` line and emailed it.
    ```
 
 4. Check it. Sign in and press **Send a test fault**: it is stored, shown and
-   emailed. Then send your Worker a request. The Worker is listed under **Watched
+   emailed. The email can take five minutes, or up to twenty just after a first deploy,
+   while Cloudflare starts the schedule that sends it. Then send your Worker a request. The Worker is listed under **Watched
    Workers** within a minute.
 
 ## Look after it
@@ -108,8 +109,11 @@ Set `SOURCES` in `settings` to where your Workers' files are on the web, and eac
 SOURCES = https://github.com/you/shop/blob/{commit}
 ```
 
-GitHub and GitLab addresses both work. It needs Workers deployed by `bynk deploy` 1.4.0
-or later, from a Git checkout. When a build had changes that weren't committed, the
+GitHub and GitLab addresses both work. It needs Workers, and Bynk
+Faults itself, deployed by the release of Bynk after 1.5.0 or a later one, from a Git
+checkout: until then Cloudflare tells Bynk Faults no commit
+([bynk#5767](https://github.com/bynk-lang/bynk/issues/5767)), and no line is a link. A run
+that Cloudflare stopped at a limit never has one. When a build had changes that weren't committed, the
 page says so, because a line can then differ.
 
 ## How faults are grouped

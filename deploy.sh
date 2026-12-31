@@ -35,6 +35,7 @@ if [ ! -f "$settings" ]; then
   mkdir -p "$folder"
   cp "$here/settings.example" "$settings"
   echo "Made $settings. Fill it in, then run this again."
+  [ -n "${CLOUDFLARE_API_TOKEN:-}" ] || echo "Also set CLOUDFLARE_API_TOKEN: README.md lists what the token needs."
   exit 0
 fi
 folder="$(cd "$folder" && pwd)"
@@ -155,6 +156,11 @@ show_key() {
 new_access_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 
 cd "$work"
+# Refused by Bynk too, but only after an access key was shown that nothing would use.
+case " ${options[*]-} " in
+  *" --yes "* | *" -y "*) ;;
+  *) [ -t 0 ] || [ "$dry_run" = true ] || fail "add --yes to deploy where nobody can answer Bynk's question" ;;
+esac
 if [ "$first" = true ] && [ "$dry_run" = false ]; then
   # Shown before the deploy, so that one that stops halfway can't lose it. If it stops
   # before the key is stored, the next run makes another.

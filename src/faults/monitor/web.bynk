@@ -223,7 +223,7 @@ fn testSighting(now: Instant) -> Sighting {
 		file: "",
 		fn: "",
 		line: None,
-		message: "You sent this to check that faults are stored and emailed. Nothing is wrong. The email can take a few minutes. Mark this as fixed once it arrives.",
+		message: "You sent this to check that faults are stored and emailed. Nothing is wrong. The email can take five minutes, or up to twenty just after a first deploy. Mark this as fixed once it arrives.",
 		stack: "",
 		version: None,
 		commit: None,

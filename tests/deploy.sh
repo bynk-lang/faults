@@ -25,6 +25,7 @@ copy="$tmp/my copy"
 
 fail() { echo "FAILED: $*" >&2; [ ! -f "$tmp/out" ] || cat "$tmp/out" >&2; exit 1; }
 run() { "$root/deploy.sh" "$@" > "$tmp/out" 2>&1; }
+deployed() { run "$copy" --yes "$@"; }
 refused() { rm -f "$FAKE_LOG"; if run "$copy"; then fail "$1 was accepted"; fi; [ ! -f "$FAKE_LOG" ] || fail "$1 reached bynk"; }
 says() { grep -qF -- "$1" "$tmp/out" || fail "it doesn't say: $1"; }
 passed() { grep -qF -- "$1" "$FAKE_LOG" || { cat "$FAKE_LOG" >&2; fail "bynk wasn't given: $1"; }; }
@@ -38,8 +39,9 @@ change() { settings; awk -v from="$1" -v to="$2" 'index($0, from) == 1 { print t
 
 if run; then fail "no folder was accepted"; fi
 
-run "$copy" || fail "the first run"
+CLOUDFLARE_API_TOKEN="" run "$copy" || fail "the first run"
 says "Fill it in"
+says "Also set CLOUDFLARE_API_TOKEN"
 refused "the example settings"
 says "is still the example"
 
@@ -55,7 +57,11 @@ settings; echo "ALERT_TO = you@shop.test" >> "$copy/settings"; refused "a settin
 settings; CLOUDFLARE_API_TOKEN="" refused "no API token"; says "CLOUDFLARE_API_TOKEN"
 settings; FAKE_VERSION=1.1.9 refused "an old Bynk"; says "or later"
 
-settings
+settings; rm -f "$FAKE_LOG"
+if run "$copy" < /dev/null; then fail "a deploy that can't ask was accepted"; fi
+[ ! -f "$FAKE_LOG" ] || fail "a deploy that can't ask reached bynk"
+says "add --yes"
+if grep -q "access key" "$tmp/out"; then fail "a deploy that can't ask made a key"; fi
 run "$copy" --dry-run || fail "a dry run"
 [ ! -f "$copy/bynk.deploy.lock" ] || fail "a dry run wrote a lock"
 if grep -q "access key" "$tmp/out"; then fail "a dry run made a key"; fi
@@ -82,18 +88,18 @@ says "$key"
 passed 'custom_domains = ["faults.shop.test"]'
 says "Sign in at https://faults.shop.test"
 
-run "$copy" || fail "an update"
+deployed || fail "an update"
 passed "key: none"
 [ "$(grep -cx id "$copy/bynk.deploy.lock")" = 3 ] || fail "an update started from another lock"
 
-run "$copy" --new-key || fail "a new key"
+deployed --new-key || fail "a new key"
 passed "npx: --yes wrangler secret put ACCESS_KEY --name bynk-faults"
 says "$(sed -n '/put ACCESS_KEY/{n;p;}' "$FAKE_LOG")"
 session=$(sed -n '/put SESSION_KEY/{n;p;}' "$FAKE_LOG")
 [[ "$session" =~ ^[A-Za-z0-9_-]{43}$ ]] || fail "the session key is not 32 bytes in base64url"
 
 change SITE_URL "SITE_URL = https://bynk-faults.shop.workers.dev"
-run "$copy" || fail "a workers.dev address"
+deployed || fail "a workers.dev address"
 if grep -qE "workers_dev|custom_domains" "$FAKE_LOG"; then fail "a workers.dev copy was given a domain"; fi
 
 [ -z "$(git -C "$root" status --porcelain -- bynk.toml)" ] || fail "the checkout's bynk.toml changed"
