@@ -1,7 +1,8 @@
 context faults.monitor
 
 uses bynk.html
-consumes bynk { Clock, Logger }
+consumes bynk { Clock, Fetch, Logger, Secrets }
+consumes bynk.crypto { Crypto }
 consumes bynk.cloudflare { Email, EmailError, EmailMessage }
 
 const AlertTo: String = env(ALERT_TO)
@@ -215,8 +216,14 @@ fn told(f: Fault) -> Effect[()] given Logger, Store {
 }
 
 service mailer from cron {
-	on schedule("* * * * *") () -> Effect[Result[(), String]] given Clock, Logger, Store, Alerts {
-		let fine <- post()
-		if fine { Ok(()) } else { Err("an alert email was not sent") }
+	on schedule("* * * * *") ()
+		-> Effect[Result[(), String]]
+		given Clock, Crypto, Fetch, Logger, Secrets, Store, Alerts
+	{
+		let mailed <- post()
+		let called <- callHook()
+		if !mailed {
+			Err("an alert email was not sent")
+		} else if !called { Err("a webhook was not sent") } else { Ok(()) }
 	}
 }

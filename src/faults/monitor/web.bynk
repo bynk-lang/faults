@@ -1,7 +1,7 @@
 context faults.monitor
 
 uses bynk.html
-consumes bynk { Clock, Logger, Secret, Secrets }
+consumes bynk { Clock, Fetch, Logger, Secret, Secrets }
 consumes bynk.crypto { Crypto, Digest }
 consumes bynk.cloudflare { RateLimit, Sql }
 
@@ -154,8 +154,12 @@ service web from http {
 	}
 
 	// Records a fault of its own, which goes the way of any other from there on: into the
-	// database, and out by email. An earlier test is dropped, so each one is new.
-	on POST("/test") () -> Effect[HttpResult[()]] by o: Owner given Clock, Logger, Store, Alerts {
+	// database, and out by email and webhook. An earlier test is dropped, so each one is new.
+	on POST("/test") ()
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Clock, Crypto, Fetch, Logger, Secrets, Store, Alerts
+	{
 		let now <- Clock.now()
 		let _ <- Store.run(
 			sql"DELETE FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
@@ -164,6 +168,7 @@ service web from http {
 		let _ <- Store.run(forgetSightingsSql())
 		do note(testSighting(now))
 		let _ <- post()
+		let _ <- callHook()
 		let row <- Store.firstAs[Fault](
 			sql"FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
 		)

@@ -1,0 +1,223 @@
+context faults.monitor
+
+consumes bynk { Clock, Fetch, FetchError, FetchOptions, Logger, Method, Redirect, Request, Secret, Secrets }
+consumes bynk.crypto { Crypto, Digest }
+
+// Sends each new or returned fault to one address, signed as Standard Webhooks describes
+// (https://www.standardwebhooks.com). The address is a secret too, WEBHOOK_URL, because
+// many services put a token in it: no page, log line or error here may show it.
+
+type NoticeData = {
+	site: String,
+	fault: FaultEntry,
+}
+
+---
+The body of a webhook. Like an email, it leaves out the fault's message.
+---
+type Notice = {
+	@name("type") kind: String,
+	timestamp: Instant,
+	data: NoticeData,
+}
+
+---
+Where webhooks go, and the key that signs them.
+---
+type Hook = {
+	url: String,
+	key: Bytes,
+}
+
+---
+The webhook's id: the same each time one is tried again, and a new one when the fault
+returns.
+---
+fn hookId(f: Fault) -> String {
+	"fault-\(f.id)-\(f.opened.getOrElse(f.firstSeen))"
+}
+
+fn noticeOf(f: Fault) -> Notice {
+	Notice {
+		kind: if f.fixedAt.isSome() { "fault.returned" } else { "fault.new" },
+		timestamp: Instant.fromEpochMillis(f.opened.getOrElse(f.firstSeen)),
+		data: NoticeData {
+			site: siteLabel(),
+			fault: entryOf(f),
+		},
+	}
+}
+
+---
+What `webhook-signature` holds. It covers the id, the time of this try and the body.
+---
+fn signatureOf(key: Bytes, id: String, at: Int, body: String) -> Effect[String] given Crypto {
+	let mac <- Crypto.hmac(Sha256, key, Bytes.fromUtf8("\(id).\(at).\(body)"))
+	"v1,\(mac.toBase64())"
+}
+
+---
+The webhook that `WEBHOOK_URL` and `WEBHOOK_KEY` describe, or what is wrong with them.
+---
+fn hookOf(url: String, key: Option[Secret]) -> Result[Hook, String] {
+	let text = key.map((k) => k.reveal()).getOrElse("")
+	let bytes: Option[Bytes] = if text.startsWith("whsec_") {
+		Bytes.fromBase64(text.replaceRegex("^whsec_", ""))
+	} else {
+		None
+	}
+	if !url.startsWith("https://") {
+		Err("WEBHOOK_URL is not an https:// address.")
+	} else {
+		match bytes {
+			Some(b) => if b.length() < 24 {
+				Err("WEBHOOK_KEY is shorter than 24 bytes.")
+			} else {
+				Ok(Hook { url: url, key: b })
+			},
+			None => Err("WEBHOOK_KEY is not a key that starts with whsec_."),
+		}
+	}
+}
+
+---
+Sends one fault. The error says why it failed, and never where it was going.
+---
+fn notify(hook: Hook, f: Fault) -> Effect[Result[(), String]] given Clock, Crypto, Fetch {
+	let now <- Clock.now()
+	let at = now.toEpochMillis() / 1000
+	let body = Json.encodePlain(noticeOf(f))
+	let signature <- signatureOf(hook.key, hookId(f), at, body)
+	let answer <- Fetch.sendWith(
+		Request {
+			method: Post,
+			url: hook.url,
+			contentType: Some("application/json"),
+			headers: Map
+				.empty()
+				.insert("webhook-id", hookId(f))
+				.insert("webhook-timestamp", "\(at)")
+				.insert("webhook-signature", signature),
+			body: Some(body),
+		},
+		FetchOptions {
+			timeout: Some(15.seconds),
+			redirect: Manual,
+		}
+	)
+	match answer {
+		Ok(r) => if r.status >= 200 && r.status < 300 {
+			Ok(())
+		} else {
+			Err("The webhook's address answered \(r.status).")
+		},
+		Err(Timeout) => Err("The webhook's address did not answer within 15 seconds."),
+		Err(_) => Err("The webhook's address could not be reached."),
+	}
+}
+
+---
+Sends one fault, and notes that as soon as it is sent.
+---
+fn notifyOnce(hook: Hook, f: Fault)
+	-> Effect[Result[(), String]]
+	given Clock, Crypto, Fetch, Store
+{
+	let sent <- notify(hook, f)
+	match sent {
+		Err(why) => Err(why),
+		Ok(_) => {
+			let marked <- Store.run(hookedSql(f))
+			marked
+				.map((_) => ())
+				.mapErr((_) => "A webhook was sent and not noted, so it will be sent again.")
+		},
+	}
+}
+
+const Unread: String = "The faults that wait for a webhook could not be read."
+
+---
+Sends the webhooks that wait. A fault waits until its webhook is sent, and `mailer` tries
+again, so a failure loses none. `true` unless one failed.
+---
+fn callHook() -> Effect[Bool] given Clock, Crypto, Fetch, Logger, Secrets, Store {
+	let waiting <- Store.select[Fault](unhookedSql())
+	match waiting {
+		Err(_) => {
+			do admit("webhook", Unread)
+			false
+		},
+		Ok(faults) => if faults.isEmpty() {
+			true
+		} else {
+			let url <- Secrets.get("WEBHOOK_URL")
+			let key <- Secrets.get("WEBHOOK_KEY")
+			match url.filter((u) => u.reveal().trim() != "") {
+				None => {
+					let _ <- Store.run(passHooksSql())
+					let _ <- Store.run(overSql("webhook"))
+					true
+				},
+				Some(address) => sendWaiting(hookOf(address.reveal(), key)),
+			}
+		},
+	}
+}
+
+---
+Sends the waiting faults one after another, and stops at the first failure, so that an
+address that is down isn't asked twenty times.
+---
+fn notifyWaiting(hook: Result[Hook, String])
+	-> Effect[Result[(), String]]
+	given Clock, Crypto, Fetch, Store
+{
+	match hook {
+		Err(why) => Err(why),
+		Ok(h) => {
+			let waiting <- Store.select[Fault](unhookedSql())
+			match waiting {
+				Err(_) => Err(Unread),
+				Ok(faults) => {
+					let sent <- faults.traverseTry((f) => notifyOnce(h, f))
+					sent.map((_) => ())
+				},
+			}
+		},
+	}
+}
+
+---
+Sends them once it is this run's turn. They are read again then, because another run may
+have sent some in the meantime.
+---
+fn sendWaiting(hook: Result[Hook, String])
+	-> Effect[Bool]
+	given Clock, Crypto, Fetch, Logger, Store
+{
+	let now <- Clock.now()
+	let claimed <- Store.run(claimHookSql(now))
+	match claimed {
+		Err(_) => {
+			do admit("webhook", "The webhooks' turn could not be stored.")
+			false
+		},
+		Ok(r) => if r.changes == 0 {
+			true
+		} else {
+			let sent <- notifyWaiting(hook)
+			match sent {
+				Err(why) => {
+					do admit("webhook", why)
+					false
+				},
+				Ok(_) => {
+					let _ <- Store.run(freeHookSql())
+					let _ <- Store.run(overSql("webhook"))
+					true
+				},
+			}
+		},
+	}
+}

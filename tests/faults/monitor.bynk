@@ -1,5 +1,5 @@
 suite faults.monitor {
-	consumes bynk { Clock }
+	consumes bynk { Clock, Fetch, FetchError, Response, Secret }
 	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome, TraceRequest }
 
 	fn stackAt(line: Int) -> String {
@@ -742,5 +742,196 @@ suite faults.monitor {
 			RequestHeaders.empty()
 		) by Visitor
 		expect r is Unauthorized
+	}
+
+	fn hookAnswer(status: Int) -> Result[Response, FetchError] {
+		Ok(Response { status: status, headers: Map.empty(), body: "" })
+	}
+
+	case "a webhook is signed as Standard Webhooks says" {
+		// The key, message and signature that the standard's own libraries are tested with.
+		let key = Bytes.fromBase64("MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw").getOrElse(Bytes.empty())
+		let signature <- signatureOf(
+			key,
+			"msg_p5jXN8AQM9LWM0D4loKWxJek",
+			1614265330,
+			"{\"test\": 2432232314}"
+		)
+		expect signature == "v1,g0hM9SsE+OTPJTGt/tmIKtSyZlE3uFJELVlNIOLJ1OE="
+	}
+
+	case "a new fault goes to the webhook once, without its message" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(204)
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- collect.trace([run(6, 2000)])
+		let _ <- mailer.schedule("* * * * *")
+		expect Fetch.sendWith called once
+		expect Fetch.sendWith called with req.url == "https://hooks.shop.test/a-token"
+		expect Fetch.sendWith called with req.headers.get("webhook-id") == Some("fault-1-1000")
+		expect Fetch.sendWith called with req.headers.get("webhook-signature").getOrElse("").startsWith("v1,")
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"type\":\"fault.new\"")
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("/faults/1\"")
+		// The same form as the read-only API's, which no Bynk code is needed to read.
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"timestamp\":\"1970-01-01T00:00:01.000Z\"")
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"state\":\"Open\"")
+		expect Fetch.sendWith called with !req.body.getOrElse("").contains("boom")
+		expect Alerts.send called once
+	}
+
+	case "a fault that returns is another webhook" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(markFixedSql(1, Instant.fromEpochMillis(5000)))
+		let _ <- collect.trace([run(6, 6000)])
+		expect Fetch.sendWith called 2 times
+		expect Fetch.sendWith called with req.headers.get("webhook-id") == Some("fault-1-6000")
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"type\":\"fault.returned\"")
+	}
+
+	case "a webhook that fails is tried again after five minutes, and shown without its address" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(302)
+		let _ <- collect.trace([jobRun("a", 1), jobRun("b", 1)])
+		expect Fetch.sendWith called once
+		let held <- mailer.schedule("* * * * *")
+		expect held == Ok(())
+		expect Fetch.sendWith called once
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("Webhooks are not being sent.")
+		expect markup(page).contains("answered 302")
+		expect !markup(page).contains("a-token")
+		advance Clock by 5.minutes
+		let late <- mailer.schedule("* * * * *")
+		expect late is Err(_)
+		expect Fetch.sendWith called 2 times
+	}
+
+	case "a webhook that goes out clears the trouble before it" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let now <- Clock.now()
+		let _ <- Store.run(troubleSql("webhook", "refused", now))
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect !markup(page).contains("Webhooks are not being sent.")
+	}
+
+	case "a refused email doesn't hold up the webhook" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Alerts.send(_) returns Err(DailyLimit)
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let _ <- collect.trace([run(6, 1000)])
+		expect Fetch.sendWith called once
+	}
+
+	case "no webhook goes to an address without https, or with a key that isn't one" {
+		env {
+			WEBHOOK_URL = "http://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "a-key"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let _ <- collect.trace([run(6, 1000)])
+		expect Fetch.sendWith called 0 times
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("WEBHOOK_URL is not an https:// address.")
+		expect hookOf("https://hooks.shop.test", None) is Err(_)
+		expect hookOf("https://hooks.shop.test", Some(Secret.of("whsec_c2hvcnQ="))) is Err(_)
+	}
+
+	case "twenty webhooks go at a time, and the rest in the next run" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let _ <- collect.trace(List.range(1, 26).map((n) => jobRun("job\(n)", 1)))
+		expect Fetch.sendWith called 20 times
+		let _ <- mailer.schedule("* * * * *")
+		expect Fetch.sendWith called 25 times
+	}
+
+	case "without a webhook nothing waits for one" {
+		let _ <- collect.trace([run(6, 1000)])
+		let rows <- Store.select[Fault](unhookedSql())
+		expect rows.getOrElse([]).isEmpty()
+		expect Fetch.sendWith called 0 times
+	}
+
+	case "a webhook's address that doesn't answer is a failure, shown and tried again" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns Err(Timeout)
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("did not answer within 15 seconds")
+		let rows <- Store.select[Fault](unhookedSql())
+		expect rows.getOrElse([]).length() == 1
+	}
+
+	case "a webhook that was sent and not noted is shown, and sent again" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let blocked <- Store.run(
+			sql"""
+				CREATE TRIGGER blocked BEFORE UPDATE OF hooked ON faults WHEN NEW.hooked = 1 AND NEW.sightings = 1
+				BEGIN SELECT RAISE(ABORT, 'blocked'); END
+			"""
+		)
+		expect blocked is Ok(_)
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("sent and not noted")
+		// A second sighting lifts the block.
+		let _ <- collect.trace([run(6, 2000)])
+		advance Clock by 5.minutes
+		let _ <- mailer.schedule("* * * * *")
+		expect Fetch.sendWith called 2 times
+		let rows <- Store.select[Fault](unhookedSql())
+		expect rows.getOrElse([]).isEmpty()
+	}
+
+	case "a fault that is ignored, or opened again by hand, sends no webhook" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(ignoreSql(1))
+		let _ <- collect.trace([run(6, 6000)])
+		let _ <- Store.run(reopenSql(1))
+		let _ <- mailer.schedule("* * * * *")
+		expect Fetch.sendWith called once
+	}
+
+	case "an empty address is no webhook" {
+		env {
+			WEBHOOK_URL = " "
+		}
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect !markup(page).contains("Webhooks are not being sent.")
 	}
 }

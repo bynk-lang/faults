@@ -91,12 +91,50 @@ For the case where Bynk Faults can't run at all, Cloudflare watches it from outs
 [Issues](https://developers.cloudflare.com/workers/observability/issues/) is on for its
 Worker. Choose who hears of one in Cloudflare's dashboard.
 
+## Webhooks
+
+Bynk Faults can also send each new or returned fault to an address of yours, as soon as
+it is stored. This asks for the address, which must start with `https://`, and shows a
+signing key for the receiver:
+
+```sh
+./deploy.sh ../my-faults --new-webhook
+```
+
+Both are secrets on the Worker, because an address often holds a token. Run it again to
+change them, and `--no-webhook` to stop. **Send a test fault** sends a webhook too. Each is
+a `POST` with a body like this:
+
+```json
+{
+  "type": "fault.new",
+  "timestamp": "2027-01-01T10:33:36.000Z",
+  "data": {
+    "site": "Shop staging",
+    "fault": { "id": 12, "url": "https://faults.your-domain.com/faults/12", "kind": "Error" }
+  }
+}
+```
+
+`type` is `fault.new` or `fault.returned`, and `fault` has every field that the
+[read-only API](#read-faults-from-a-tool) lists. The fault's message is left out, as it is
+from the emails.
+
+It is signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so a
+receiver can check it with one of that standard's libraries and the key. `webhook-id` is
+the same each time a webhook is tried again, so a receiver can ignore repeats.
+
+Answer with any `2xx` status within 15 seconds. Anything else, a redirect included, is a
+failure: Bynk Faults waits five minutes and tries again, until it succeeds or the fault is
+closed, and the front page says why. Slack, Discord and Teams each want a format of their
+own, so they need something in between.
+
 ## Working through faults
 
 - **Fixed in the next version** closes a fault whose fix isn't deployed yet. The
   version it was last seen in can go on failing without opening it again.
 - **Fixed already** closes it now. Any later sighting opens it again.
-- **Ignore** keeps counting a fault, and never opens or emails it.
+- **Ignore** keeps counting a fault, and never opens it or sends an alert.
 
 Each can be undone. A fault's page lists its latest 20 sightings with their versions
 and trace ids, and has a text to copy to a coding agent, with or without the message.
@@ -167,7 +205,7 @@ and path that were asked for are known. Every part that could be a value is repl
 
 A fault's message and stack can hold your users' data, if your code puts it in an error.
 Both are stored in your database and shown to whoever holds the access key. The read key
-gives the message too, when asked for it. Emails leave them out. A fault not seen for 90
+gives the message too, when asked for it. Emails and webhooks leave them out. A fault not seen for 90
 days is deleted, and so is a Worker not heard from.
 
 The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in

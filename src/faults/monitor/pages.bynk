@@ -125,7 +125,7 @@ fn faultList(faults: List[Fault], now: Int) -> Html {
 
 ---
 What went wrong in Bynk Faults itself, above everything else, because the list below
-may be missing a fault or an email.
+may be missing a fault, an email or a webhook.
 ---
 fn troubleList(troubles: List[Trouble], now: Int) -> Html {
 	Html.join(
@@ -133,6 +133,8 @@ fn troubleList(troubles: List[Trouble], now: Int) -> Html {
 			(t) => {
 				let title = if t.kind == "store" {
 					"Some faults were not stored."
+				} else if t.kind == "webhook" {
+					"Webhooks are not being sent."
 				} else {
 					"Alert emails are not being sent."
 				}

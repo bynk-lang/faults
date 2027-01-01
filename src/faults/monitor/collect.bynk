@@ -1,7 +1,8 @@
 context faults.monitor
 
 uses faults.stack
-consumes bynk { Clock, Logger }
+consumes bynk { Clock, Fetch, Logger, Secrets }
+consumes bynk.crypto { Crypto }
 consumes bynk.cloudflare { TraceEvent, TraceOutcome, TraceException, TraceLog, TraceLevel, TraceRequest }
 
 // Turning what Cloudflare reports about a Worker's run into sightings of faults.
@@ -330,7 +331,10 @@ fn sightingsIn(event: TraceEvent, received: Instant) -> List[Sighting] {
 }
 
 service collect from tail {
-	on trace(events: List[TraceEvent]) -> Effect[()] given Clock, Logger, Store, Alerts {
+	on trace(events: List[TraceEvent])
+		-> Effect[()]
+		given Clock, Crypto, Fetch, Logger, Secrets, Store, Alerts
+	{
 		let now <- Clock.now()
 		do hear(events, now)
 		let sightings = events.flatMap((e) => sightingsIn(e, now))
@@ -339,6 +343,7 @@ service collect from tail {
 		} else {
 			do sightings.forEach((s) => note(s))
 			let _ <- post()
+			let _ <- callHook()
 		}
 	}
 }
