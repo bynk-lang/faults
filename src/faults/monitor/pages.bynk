@@ -201,10 +201,38 @@ fn workersPart(workers: List[Watched], now: Int) -> Html {
 	}
 }
 
+fn jobRow(j: Job, now: Int) -> Html {
+	let state = if j.missed == 1 {
+		html"<strong>Didn't run.</strong> Last ran \(ago(j.ranAt, now))"
+	} else {
+		let next = j.due
+			.map((d) => ", next due \(minuteOf(d))")
+			.getOrElse(". Its schedule can't be read, so a missed run goes unnoticed")
+		html"last ran \(ago(j.ranAt, now))\(next)"
+	}
+	html"<li><code>\(j.cron)</code> in <code>\(j.worker)</code> <span class=\"soft\">\(state)</span></li>"
+}
+
+---
+The scheduled jobs that have run, each of which is a fault when it stops.
+---
+fn jobsPart(jobs: List[Job], now: Int) -> Html {
+	if jobs.isEmpty() {
+		Html.empty()
+	} else {
+		html"""
+		<h2>Scheduled jobs</h2>
+		<ul class="workers">\(Html.join(jobs.map((j) => jobRow(j, now))))</ul>
+		<p class="soft">A job is listed from its first run. One that hasn't reported \(Grace.toMinutes()) minutes after it was due is a fault.</p>
+		"""
+	}
+}
+
 fn listPage(
 	who: Who,
 	faults: List[Fault],
 	workers: List[Watched],
+	jobs: List[Job],
 	troubles: List[Trouble],
 	worker: String,
 	now: Int
@@ -241,7 +269,7 @@ fn listPage(
 	signedInPage(
 		who,
 		"Faults",
-		html"\(troubleList(troubles, now))\(only)\(first)\(second)\(third)\(more)\(workersPart(workers, now))"
+		html"\(troubleList(troubles, now))\(only)\(first)\(second)\(third)\(more)\(workersPart(workers, now))\(jobsPart(jobs, now))"
 	)
 }
 
@@ -354,6 +382,7 @@ fn tracePart(trace: Option[String]) -> Html {
 Who marked a fault, and when: nothing for one marked before this was kept.
 ---
 fn markedPart(f: Fault, now: Int) -> Html {
+	let again = f.fixedAt.filter((_) => isMissed(f) && f.markedBy == None)
 	match f.markedBy {
 		Some(name) => {
 			let by = if name == "" { "with the access key" } else { "by \(name)" }
@@ -362,7 +391,13 @@ fn markedPart(f: Fault, now: Int) -> Html {
 			let what = if f.ignored == 1 { "Ignored" } else { "Marked as fixed" }
 			html"<p class=\"soft\">\(what) \(by), \(moment(when, now)).\(back)</p>"
 		},
-		None => Html.empty(),
+		None => match again {
+			Some(at) => {
+				let back = if f.open == 1 { " Then it stopped again." } else { "" }
+				html"<p class=\"soft\">The job ran again, \(moment(at, now)).\(back)</p>"
+			},
+			None => Html.empty(),
+		},
 	}
 }
 

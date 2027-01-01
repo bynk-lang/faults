@@ -8,12 +8,12 @@ faults can be trusted.
 It is one Worker with a D1 database, and it runs in your own Cloudflare account.
 Your Workers don't change: Cloudflare hands their failed runs to this one.
 
-**New.** 0.1.0 is the first release. It watches a live service already, but it is
-young: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or is missing.
+**New.** Bynk Faults watches a live service already, but its first release was in
+December 2026: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or is missing.
 
 ## What you need
 
-- Bynk 1.5.1 or later, to deploy it. The Workers it watches can be on an older one, but
+- Bynk 1.6.0 or later, to deploy it. The Workers it watches can be on an older one, but
   those built with 1.4.0 or later tell it more, and only those deployed with 1.5.1 or
   later link to their source.
 - Workers Paid, in the account that holds the Workers you want to watch.
@@ -104,11 +104,25 @@ instead: `deploy.sh` says what to write in its place, and changes nothing until 
 - A request that was answered with a `500`, thrown or not. Its message is the last
   error the run logged. A `503` or any other answer isn't a fault.
 - A scheduled job that answered `Err`.
+- A scheduled job that didn't run. See "Scheduled jobs".
 - A queue message or an event that was refused, could not be read, or was
   dead-lettered.
 - A run that Cloudflare stopped for its CPU time or memory.
 - A fault in an inbound email handler, from a Worker built with Bynk 1.4.0 or later.
   Before that, Bynk only logged it.
+
+## Scheduled jobs
+
+Bynk Faults learns a scheduled job from its first run, and lists it on the front page with
+when it is next due. There is nothing to set up, and the Worker needn't be a Bynk one.
+
+A job that hasn't reported 20 minutes after it was due is a fault, "Job didn't run". You get
+one alert, however long it stays silent. When it runs again, its fault is marked as fixed.
+
+- A job that has never run isn't noticed, because there is nothing to learn it from.
+- If you remove a job or change its schedule, the old one is a fault once. Mark it as fixed,
+  and it leaves the list.
+- A job that runs every few minutes can skip a run or two without a fault.
 
 ## Emails
 

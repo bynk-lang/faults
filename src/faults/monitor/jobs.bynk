@@ -1,0 +1,255 @@
+context faults.monitor
+
+uses faults.schedule
+consumes bynk { Clock, Logger }
+consumes bynk.cloudflare { Sql, TraceEvent, TraceOutcome }
+
+// Noticing a scheduled job that stopped running. Each run says which schedule it was for,
+// so a job is learned from its first run, and is late when its next one doesn't come.
+---
+How long after a run was due it counts as missed. A job may run for 15 minutes, and is
+heard of only when it ends.
+---
+const Grace: Duration = 20.minutes
+
+const JobMissed: String = "Job didn't run"
+
+---
+A scheduled job, as the page shows it.
+---
+type Job = {
+	worker: String,
+	cron: String,
+	ranAt: Int,
+	due: Option[Int],
+	missed: Int,
+}
+
+---
+A job whose next run is overdue. `deployed` is the version its Worker was last heard in.
+---
+type Late = {
+	worker: String,
+	cron: String,
+	ranAt: Int,
+	due: Int,
+	version: Option[String],
+	deployed: Option[String],
+}
+
+---
+One run of a scheduled job.
+---
+type Ran = {
+	worker: String,
+	cron: String,
+	at: Instant,
+	version: Option[String],
+}
+
+---
+The jobs to list. A silent one goes once its fault is marked as fixed or ignored, and is back
+when it runs.
+---
+fn jobsSql() -> Sql {
+	sql"""
+	FROM jobs
+	WHERE missed = 0 OR EXISTS (
+		SELECT 1 FROM faults
+		WHERE faults.worker = jobs.worker AND faults.context = ''
+			AND faults.handler = 'cron `' || jobs.cron || '`'
+			AND faults.kind = \(JobMissed) AND faults.open = 1
+	)
+	ORDER BY worker, cron LIMIT 200
+	"""
+}
+
+---
+Notes a run, and when the next is due. A report that arrives after a later run's, or twice,
+changes nothing.
+---
+fn ranSql(r: Ran) -> Sql {
+	sql"""
+	INSERT INTO jobs (worker, cron, ranAt, due, version, missed)
+	VALUES (\(r.worker), \(r.cron), \(r.at.toEpochMillis()),
+		\(nextDue(r.cron, r.at).map((d) => d.toEpochMillis())), \(r.version), 0)
+	ON CONFLICT (worker, cron) DO UPDATE SET
+		ranAt = excluded.ranAt,
+		due = excluded.due,
+		version = excluded.version,
+		missed = 0
+	WHERE excluded.ranAt > jobs.ranAt
+	"""
+}
+
+---
+Marks a job's fault as fixed because the job ran. Nobody marked it, so it names no one.
+---
+fn ranAgainSql(r: Ran, now: Instant) -> Sql {
+	sql"""
+	UPDATE faults SET open = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = NULL,
+		markedBy = NULL, markedAt = NULL
+	WHERE worker = \(r.worker) AND context = '' AND handler = \(jobHandler(r.cron))
+		AND kind = \(JobMissed) AND open = 1
+	"""
+}
+
+fn lateSql(now: Instant) -> Sql {
+	sql"""
+	FROM (
+		SELECT worker, cron, ranAt, due, jobs.version AS version, workers.version AS deployed
+		FROM jobs LEFT JOIN workers ON workers.name = jobs.worker
+		WHERE missed = 0 AND due <= \((now - Grace).toEpochMillis())
+		ORDER BY due LIMIT 50
+	)
+	"""
+}
+
+---
+Takes the right to store the fault of a job's silence. Only one of several checks changes the
+row, and none does when the job has run since.
+---
+fn missedSql(l: Late) -> Sql {
+	sql"""
+	UPDATE jobs SET missed = 1
+	WHERE worker = \(l.worker) AND cron = \(l.cron) AND due = \(l.due) AND missed = 0
+	"""
+}
+
+---
+Gives that right back, for the next check to try again.
+---
+fn unmissedSql(l: Late) -> Sql {
+	sql"""
+	UPDATE jobs SET missed = 0
+	WHERE worker = \(l.worker) AND cron = \(l.cron) AND due = \(l.due) AND missed = 1
+	"""
+}
+
+---
+Forgets a job that went silent long ago. One that is due once a year is kept.
+---
+fn forgetJobsSql(before: Instant) -> Sql {
+	sql"DELETE FROM jobs WHERE ranAt < \(before.toEpochMillis()) AND (missed = 1 OR due IS NULL)"
+}
+
+---
+A job as its faults name it, in the form Bynk logs one that failed.
+---
+fn jobHandler(cron: String) -> String {
+	"cron `\(cron)`"
+}
+
+---
+A minute as people read it: `2027-01-02 06:00 UTC`.
+---
+fn minuteOf(at: Int) -> String {
+	let iso = Instant.fromEpochMillis(at).toIso()
+	"\(iso.slice(0, 10)) \(iso.slice(11, 16)) UTC"
+}
+
+---
+What a missed run's fault says. Nothing in it comes from the job's own data.
+---
+fn missedMessage(l: Late) -> String {
+	let deployed = if l.version != l.deployed && l.deployed.isSome() {
+		" The Worker has been deployed since then."
+	} else {
+		""
+	}
+	"It was due at \(minuteOf(l.due)) and hadn't reported \(Grace.toMinutes()) minutes later. It last ran at \(minuteOf(l.ranAt)).\(deployed) If you removed this job or changed its schedule, mark this as fixed."
+}
+
+---
+The scheduled runs in a batch. One that Cloudflare couldn't start the Worker for didn't run.
+---
+fn runsIn(events: List[TraceEvent]) -> List[Ran] {
+	events.filter((e) => e.outcome != OutcomeScriptNotFound).filterMap((e) => e.schedule.map(
+		(s) => Ran {
+			worker: e.scriptName.getOrElse("unknown"),
+			cron: s.cron,
+			at: s.at,
+			version: e.version,
+		}
+	))
+}
+
+fn hearJobs(events: List[TraceEvent], now: Instant) -> Effect[()] given Logger, Store {
+	runsIn(events).forEach((r) => {
+		let heard <- Store.run(ranSql(r))
+		match heard {
+			Ok(done) => if done.changes > 0 {
+				let _ <- Store.run(ranAgainSql(r, now))
+			} else {
+				Effect.pure(())
+			},
+			Err(_) => Logger.error("a job's run was not noted"),
+		}
+	})
+}
+
+---
+Notes a fault for each job that is late: one for each silence, however long it lasts.
+`true` when there was one.
+---
+fn checkJobs(now: Instant) -> Effect[Bool] given Clock, Logger, Store {
+	let late <- Store.select[Late](lateSql(now))
+	match late {
+		Err(_) => {
+			do admit("store", "The scheduled jobs could not be checked.")
+			false
+		},
+		Ok(jobs) => {
+			do jobs.forEach((l) => noteMissed(l, now))
+			!jobs.isEmpty()
+		},
+	}
+}
+
+---
+Stores the fault of one silence. If that fails, the next check tries again.
+---
+fn noteMissed(l: Late, now: Instant) -> Effect[()] given Clock, Logger, Store {
+	let claimed <- Store.run(missedSql(l))
+	let mine = match claimed {
+		Ok(r) => r.changes > 0,
+		Err(_) => false,
+	}
+	if mine {
+		let stored <- store(missedRun(l, now))
+		if stored {
+			Effect.pure(())
+		} else {
+			let _ <- Store.run(unmissedSql(l))
+		}
+	} else {
+		Effect.pure(())
+	}
+}
+
+fn missedRun(l: Late, now: Instant) -> Sighting {
+	Sighting {
+		worker: l.worker,
+		context: "",
+		handler: jobHandler(l.cron),
+		kind: JobMissed,
+		file: "",
+		fn: "",
+		line: None,
+		message: missedMessage(l),
+		stack: "",
+		version: None,
+		commit: None,
+		trace: None,
+		at: now,
+	}
+}
+
+---
+Whether a fault is a job that didn't run. Its message is Bynk Faults' own, so an email can
+hold it. An exception's own name can be the same, but its handler names the service too.
+---
+fn isMissed(f: Fault) -> Bool {
+	let ours = f.context == "" && f.file == "" && f.stack == ""
+	f.kind == JobMissed && ours && f.handler.startsWith("cron `") && f.handler.endsWith("`")
+}

@@ -43,8 +43,12 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
 - **Opening, fixing and ignoring.** An ignored fault never opens or sends an alert. One
   that is fixed in the next version isn't opened by the version it was last
   seen in. Two sightings at once must not lose a count or send two emails or webhooks.
+- **Scheduled jobs.** A job is learned from its runs, and one that is silent is one fault,
+  not one for each run it misses. A due time worked out wrong is a false alarm for everyone
+  with that schedule, so `nextDue` must agree with Cloudflare's parser, `saffron`. A schedule
+  that can't be read is never due.
 - **Busy Workers.** The collector is handed every run of every watched Worker.
-  Flag a database write for each run that isn't a fault, and a query or a
+  Flag a database write for each run that isn't a fault, other than a scheduled job's, and a query or a
   table that grows without a limit.
 - **It must not watch itself into a loop.** A fault in Bynk Faults may not
   cause another.

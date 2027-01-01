@@ -51,7 +51,9 @@ fn alertSubject(f: Fault) -> String {
 }
 
 fn alertOpening(f: Fault) -> String {
-	if f.fixedAt.isSome() {
+	if isMissed(f) {
+		f.message
+	} else if f.fixedAt.isSome() {
 		"A fault that was marked fixed has happened again."
 	} else {
 		"A fault has happened for the first time."
@@ -220,6 +222,8 @@ service mailer from cron {
 		-> Effect[Result[(), String]]
 		given Clock, Crypto, Fetch, Logger, Secrets, Store, Alerts
 	{
+		let now <- Clock.now()
+		let _ <- checkJobs(now)
 		let mailed <- post()
 		let called <- callHook()
 		if !mailed {

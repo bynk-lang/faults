@@ -185,12 +185,14 @@ fn showList(who: Who, worker: String) -> Effect[HttpResult[()]] given Clock, Sto
 	let now <- Clock.now()
 	let rows <- Store.select[Fault](shownSql(worker))
 	let workers <- Store.select[Watched](watchedSql())
+	let jobs <- Store.select[Job](jobsSql())
 	let troubles <- Store.select[Trouble](troublesSql(now))
 	match rows {
 		Ok(faults) => Page(listPage(
 			who,
 			faults,
 			workers.getOrElse([]),
+			jobs.getOrElse([]),
 			troubles.getOrElse([]),
 			worker,
 			now.toEpochMillis()
@@ -299,6 +301,7 @@ service housekeeping from cron {
 		let gone <- Store.run(forgetSql(now - 90.days))
 		let _ <- Store.run(forgetSightingsSql())
 		let _ <- Store.run(forgetWorkersSql(now - 90.days))
+		let _ <- Store.run(forgetJobsSql(now - 90.days))
 		match gone {
 			Ok(_) => Ok(()),
 			Err(_) => Err("old faults were not deleted"),
