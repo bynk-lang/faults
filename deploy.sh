@@ -173,7 +173,9 @@ new_access_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 # Asked for now, so that a wrong address stops this before anything is deployed.
 if [ "$new_webhook" = true ] && [ "$dry_run" = false ]; then
   if [ -z "$webhook_url" ] && [ -t 0 ]; then
-    read -rp "The address to send new faults to (https://…): " webhook_url
+    # Hidden as it is typed or pasted, as a key would be.
+    read -rsp "The address to send new faults to (https://…), which isn't shown: " webhook_url
+    echo
   fi
   # Not repeated in the message: an address can hold a token.
   [[ "$webhook_url" =~ ^https://[^[:space:]]+$ ]] \
@@ -234,7 +236,12 @@ if [ "$new_webhook" = true ] && [ "$dry_run" = false ]; then
 fi
 if [ "$no_webhook" = true ] && [ "$dry_run" = false ]; then
   # With nothing to read an answer from, Wrangler deletes without asking.
-  npx --yes wrangler secret delete WEBHOOK_URL --name bynk-faults < /dev/null
-  npx --yes wrangler secret delete WEBHOOK_KEY --name bynk-faults < /dev/null
+  # It refuses to delete one that isn't there.
+  stored=$(npx --yes wrangler secret list --name bynk-faults < /dev/null)
+  for name in WEBHOOK_URL WEBHOOK_KEY; do
+    case "$stored" in
+      *"\"$name\""*) npx --yes wrangler secret delete "$name" --name bynk-faults < /dev/null ;;
+    esac
+  done
   echo "Webhooks are off."
 fi

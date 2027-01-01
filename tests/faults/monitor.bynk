@@ -873,4 +873,65 @@ suite faults.monitor {
 		expect rows.getOrElse([]).isEmpty()
 		expect Fetch.sendWith called 0 times
 	}
+
+	case "a webhook's address that doesn't answer is a failure, shown and tried again" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns Err(Timeout)
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("did not answer within 15 seconds")
+		let rows <- Store.select[Fault](unhookedSql())
+		expect rows.getOrElse([]).length() == 1
+	}
+
+	case "a webhook that was sent and not noted is shown, and sent again" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let blocked <- Store.run(
+			sql"""
+				CREATE TRIGGER blocked BEFORE UPDATE OF hooked ON faults WHEN NEW.hooked = 1 AND NEW.sightings = 1
+				BEGIN SELECT RAISE(ABORT, 'blocked'); END
+			"""
+		)
+		expect blocked is Ok(_)
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect markup(page).contains("sent and not noted")
+		// A second sighting lifts the block.
+		let _ <- collect.trace([run(6, 2000)])
+		advance Clock by 5.minutes
+		let _ <- mailer.schedule("* * * * *")
+		expect Fetch.sendWith called 2 times
+		let rows <- Store.select[Fault](unhookedSql())
+		expect rows.getOrElse([]).isEmpty()
+	}
+
+	case "a fault that is ignored, or opened again by hand, sends no webhook" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(200)
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(ignoreSql(1))
+		let _ <- collect.trace([run(6, 6000)])
+		let _ <- Store.run(reopenSql(1))
+		let _ <- mailer.schedule("* * * * *")
+		expect Fetch.sendWith called once
+	}
+
+	case "an empty address is no webhook" {
+		env {
+			WEBHOOK_URL = " "
+		}
+		let _ <- collect.trace([run(6, 1000)])
+		let page <- web.GET("/", Shown {}) by Owner("owner")
+		expect !markup(page).contains("Webhooks are not being sent.")
+	}
 }

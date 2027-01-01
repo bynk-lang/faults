@@ -153,7 +153,7 @@ fn callHook() -> Effect[Bool] given Clock, Crypto, Fetch, Logger, Secrets, Store
 		} else {
 			let url <- Secrets.get("WEBHOOK_URL")
 			let key <- Secrets.get("WEBHOOK_KEY")
-			match url {
+			match url.filter((u) => u.reveal().trim() != "") {
 				None => {
 					let _ <- Store.run(passHooksSql())
 					let _ <- Store.run(overSql("webhook"))

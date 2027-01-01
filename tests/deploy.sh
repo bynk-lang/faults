@@ -17,6 +17,7 @@ echo "deployed = true" >> bynk.deploy.lock
 SH
 cat > "$tmp/bin/npx" <<'SH'
 #!/usr/bin/env bash
+case " $* " in *" secret list "*) echo "${FAKE_SECRETS:-[]}"; exit ;; esac
 { echo "npx: $*"; cat; echo; } >> "$FAKE_LOG"
 SH
 chmod +x "$tmp/bin/"*
@@ -127,7 +128,10 @@ webhook_key=$(sed -n '/put WEBHOOK_KEY/{n;p;}' "$FAKE_LOG")
 says "$webhook_key"
 if grep -q "a-token" "$tmp/out"; then fail "a webhook's address was shown"; fi
 unset WEBHOOK_URL
-deployed --no-webhook || fail "turning webhooks off"
+deployed --no-webhook || fail "turning webhooks off where there are none"
+if grep -q "secret delete" "$FAKE_LOG"; then fail "a secret that isn't there was deleted"; fi
+FAKE_SECRETS='[{"name": "ACCESS_KEY"}, {"name": "WEBHOOK_URL"}, {"name": "WEBHOOK_KEY"}]' \
+  deployed --no-webhook || fail "turning webhooks off"
 passed "npx: --yes wrangler secret delete WEBHOOK_URL --name bynk-faults"
 passed "npx: --yes wrangler secret delete WEBHOOK_KEY --name bynk-faults"
 
