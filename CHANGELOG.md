@@ -3,7 +3,7 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
-## Unreleased
+## 0.4.0 (1 January 2027)
 
 - People: name the first administrator in `ADMIN`, in `settings`. They sign in with an
   emailed link and add others, who each sign in as themselves, as members or
