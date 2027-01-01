@@ -3,7 +3,7 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
-## Not released yet
+## 0.2.0 (1 January 2027)
 
 - A read-only API, `/api/v1/faults`, with a key of its own. Turn it on with
   `./deploy.sh <folder> --new-read-key`. The experimental `bynk faults`, in a Bynk
