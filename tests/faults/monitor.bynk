@@ -952,7 +952,7 @@ suite faults.monitor {
 		let opened <- links.GET("/sign-in/link", LinkToken { token: linkToken() }) by Visitor
 		expect opened is NotFound
 		let used <- links.POST("/sign-in/link", LinkToken { token: linkToken() }) by Visitor
-		expect used is PageError(403, _)
+		expect used is NotFound
 		expect Alerts.send called 0 times
 	}
 
@@ -970,27 +970,36 @@ suite faults.monitor {
 			fault: 7,
 		}
 		expect linkPage(link).toString().contains(linkToken())
-		let used <- useLink(true, link.token)
-		expect used
-		let twice <- useLink(true, link.token)
-		expect !twice
+		// A failure of the database uses nothing up, and isn't called a bad link.
+		let _ <- Store.run(sql"""
+			CREATE TRIGGER down BEFORE UPDATE ON links WHEN NOT EXISTS (SELECT 1 FROM faults)
+			BEGIN SELECT RAISE(ABORT, 'down'); END
+		""")
+		let down <- followLink(true, link)
+		expect down is PageError(503, _)
+		// A stored fault lifts that.
+		let _ <- Store.run(upsertSql(testSighting(Instant.fromEpochMillis(1000))))
+		let used <- followLink(true, link)
+		expect used is SeeOther("/faults/7")
+		let twice <- followLink(true, link)
+		expect twice is PageError(403, _)
 	}
 
 	case "a sign-in link stops working after 15 minutes, and another one never worked" {
 		stub Random.bytes(_) returns Bytes.fromUtf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 		let _ <- askForLink(true, 0)
-		let wrong <- useLink(true, "a-guess")
-		expect !wrong
-		let none <- useLink(true, "")
-		expect !none
+		let wrong <- followLink(true, LinkToken { token: "a-guess" })
+		expect wrong is PageError(403, _)
+		let none <- followLink(true, LinkToken { token: "" })
+		expect none is PageError(403, _)
 		let kept <- Store.firstAs[KeptLink](sql"FROM links")
 		let digest = kept.getOrElse(None).map((k) => k.digest).getOrElse("")
 		expect digest != "" && digest != linkToken()
-		let stolen <- useLink(true, digest)
-		expect !stolen
+		let stolen <- followLink(true, LinkToken { token: digest })
+		expect stolen is PageError(403, _)
 		advance Clock by 15.minutes
-		let late <- useLink(true, linkToken())
-		expect !late
+		let late <- followLink(true, LinkToken { token: linkToken() })
+		expect late is PageError(403, _)
 	}
 
 	case "links go at most once a minute, and five an hour" {
@@ -1019,5 +1028,9 @@ suite faults.monitor {
 		stub Alerts.send(_) returns Err(SenderNotVerified)
 		let r <- askForLink(true, 0)
 		expect r is PageError(503, _)
+		let again <- askForLink(true, 0)
+		expect again is PageError(503, _)
+		// Both tried: the first didn't count as the one a minute.
+		expect Alerts.send called 2 times
 	}
 }

@@ -98,6 +98,9 @@ passed "key: none"
 change "# mine" "SIGN_IN_BY_EMAIL = yes"
 deployed || fail "signing in by email"
 passed 'SIGN_IN_BY_EMAIL = "yes"'
+change "# mine" "SIGN_IN_BY_EMAIL = no"
+deployed || fail "no signing in by email"
+passed 'SIGN_IN_BY_EMAIL = ""'
 settings
 
 deployed --new-key || fail "a new key"

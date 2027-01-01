@@ -102,6 +102,8 @@ fn sendLink(fault: Int)
 				Ok(_) => Ok(()),
 				Err(e) => {
 					do Logger.error("a sign-in link could not be emailed: \(refusal(e))")
+					// It never went, so it doesn't count towards the limits.
+					let _ <- Store.run(sql"DELETE FROM links WHERE digest = \(digest)")
 					Err("The email could not be sent. Use the access key.")
 				},
 			}
@@ -157,16 +159,45 @@ fn askForLink(on: Bool, fault: Int)
 }
 
 ---
-Whether a link signs in, which uses it up. Never where `on` is `false`.
+What pressing the button answers: a sign-in, where the link is good, which uses it up. `on`
+is whether this copy signs in by email.
 ---
-fn useLink(on: Bool, token: String) -> Effect[Bool] given Clock, Crypto, Store {
+fn followLink(on: Bool, link: LinkToken)
+	-> Effect[HttpResult[()]]
+	given Clock, Crypto, Logger, Store
+{
 	if !on {
-		false
+		NotFound
 	} else {
 		let now <- Clock.now()
-		let digest <- digestOf(token)
+		let digest <- digestOf(link.token)
 		let used <- Store.run(useLinkSql(digest, now))
-		used.map((r) => r.changes).getOrElse(0) == 1
+		match used {
+			Err(_) => {
+				do Logger.error("a sign-in link could not be looked up, so no one was signed in")
+				PageError(
+					ServiceUnavailable,
+					signedOutPage(
+						"The database did not answer",
+						html"<h1>The database did not answer</h1><p class=\"problem\" role=\"alert\">You aren't signed in. Go back and try the button again in a minute.</p>"
+					)
+				)
+			},
+			Ok(r) => if r.changes == 1 {
+				let cookie <- Owner.issue("owner")
+				SeeOther(if link.fault > 0 { "/faults/\(link.fault)" } else { "/" }).withCookie(
+					cookie
+				)
+			} else {
+				PageError(
+					Forbidden,
+					signedOutPage(
+						"That link doesn't work",
+						html"<h1>That link doesn't work</h1><p class=\"problem\" role=\"alert\">It works once, for 15 minutes.</p><p><a href=\"/\">Back to signing in</a></p>"
+					)
+				)
+			},
+		}
 	}
 }
 
@@ -195,20 +226,8 @@ service links from http {
 	on POST("/sign-in/link") (body: LinkToken)
 		-> Effect[HttpResult[()]]
 		by v: Visitor
-		given Clock, Crypto, Store
+		given Clock, Crypto, Logger, Store
 	{
-		let good <- useLink(emailSignIn(), body.token)
-		if good {
-			let cookie <- Owner.issue("owner")
-			SeeOther(if body.fault > 0 { "/faults/\(body.fault)" } else { "/" }).withCookie(cookie)
-		} else {
-			PageError(
-				Forbidden,
-				signedOutPage(
-					"That link doesn't work",
-					html"<h1>That link doesn't work</h1><p class=\"problem\" role=\"alert\">It works once, for 15 minutes.</p><p><a href=\"/\">Back to signing in</a></p>"
-				)
-			)
-		}
+		followLink(emailSignIn(), body)
 	}
 }
