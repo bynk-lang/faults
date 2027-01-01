@@ -135,7 +135,11 @@ service web from http {
 		given Clock, Logger, Store
 	{
 		let now <- Clock.now()
-		asPerson(firstAddress(), o.identity, id, (who) => change(who, markFixedSql(id, now), "/"))
+		asPerson(firstAddress(), o.identity, id, (who) => change(
+			who,
+			markFixedSql(id, who.name, now),
+			"/"
+		))
 	}
 
 	on POST("/faults/:id/fixed-next") (id: Int)
@@ -146,7 +150,7 @@ service web from http {
 		let now <- Clock.now()
 		asPerson(firstAddress(), o.identity, id, (who) => change(
 			who,
-			markFixedNextSql(id, now),
+			markFixedNextSql(id, who.name, now),
 			"/"
 		))
 	}
@@ -154,9 +158,14 @@ service web from http {
 	on POST("/faults/:id/ignored") (id: Int)
 		-> Effect[HttpResult[()]]
 		by o: Owner
-		given Logger, Store
+		given Clock, Logger, Store
 	{
-		asPerson(firstAddress(), o.identity, id, (who) => change(who, ignoreSql(id), "/"))
+		let now <- Clock.now()
+		asPerson(firstAddress(), o.identity, id, (who) => change(
+			who,
+			ignoreSql(id, who.name, now),
+			"/"
+		))
 	}
 
 	on POST("/faults/:id/open") (id: Int)

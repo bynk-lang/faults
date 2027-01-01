@@ -236,7 +236,8 @@ A fault's message and stack can hold your users' data, if your code puts it in a
 Both are stored in your database and shown to everyone who can sign in. The read key
 gives the message too, when asked for it. Emails and webhooks leave them out. A fault not seen for 90
 days is deleted, and so is a Worker not heard from. The names and addresses of people are
-kept until you remove them.
+kept until you remove them. A
+person's name stays on the faults they marked, for as long as the fault is kept.
 
 The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in
 `src/faults/monitor/store.bynk` before the first deploy: it can't be changed after.

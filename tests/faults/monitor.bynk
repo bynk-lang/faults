@@ -70,7 +70,7 @@ suite faults.monitor {
 
 	case "a fault marked fixed opens again, with an email, when it returns" {
 		let _ <- collect.trace([run(6, 1000)])
-		let _ <- Store.run(markFixedSql(1, Instant.fromEpochMillis(5000)))
+		let _ <- Store.run(markFixedSql(1, "Ali", Instant.fromEpochMillis(5000)))
 		let _ <- collect.trace([run(6, 4000)])
 		let late <- all()
 		expect late.map((f) => f.open) == [0]
@@ -531,7 +531,7 @@ suite faults.monitor {
 
 	case "a fault fixed in the next version stays shut for the old one" {
 		let _ <- collect.trace([run(6, 1000)])
-		let _ <- Store.run(markFixedNextSql(1, Instant.fromEpochMillis(5000)))
+		let _ <- Store.run(markFixedNextSql(1, "Ali", Instant.fromEpochMillis(5000)))
 		let _ <- collect.trace([run(6, 6000)])
 		let old <- all()
 		expect old.map((f) => f.open) == [0]
@@ -567,6 +567,33 @@ suite faults.monitor {
 		expect faults.map((f) => f.open) == [1]
 		expect faults.map((f) => f.fixedAt) == [None]
 		expect Alerts.send called once
+	}
+
+	case "a fault says who marked it, and not for what was marked before that was kept" {
+		let _ <- collect.trace([run(6, 1000)])
+		let new <- web.GET("/faults/:id", 1) by Owner("key")
+		expect !markup(new).contains("Marked as fixed")
+		let _ <- Store.run(markFixedSql(1, "Ali <b>", Instant.fromEpochMillis(5000)))
+		let fixed <- web.GET("/faults/:id", 1) by Owner("key")
+		expect markup(fixed).contains(
+			"Marked as fixed by Ali &lt;b&gt;, <time datetime=\"1970-01-01T00:00:05.000Z\""
+		)
+		let _ <- collect.trace([run(6, 6000)])
+		let back <- web.GET("/faults/:id", 1) by Owner("key")
+		expect markup(back).contains("Then it returned.")
+		let _ <- web.POST("/faults/:id/ignored", 1) by Owner("key")
+		let ignored <- web.GET("/faults/:id", 1) by Owner("key")
+		expect markup(ignored).contains("Ignored with the access key")
+		let _ <- web.POST("/faults/:id/open", 1) by Owner("key")
+		let open <- all()
+		expect open.map((f) => f.markedBy) == [None]
+		expect open.map((f) => f.markedAt) == [None]
+		let _ <- Store.run(markFixedNextSql(1, "Ali", Instant.fromEpochMillis(7000)))
+		let next <- all()
+		expect next.map((f) => f.markedBy) == [Some("Ali")]
+		let _ <- Store.run(sql"UPDATE faults SET markedBy = NULL, markedAt = NULL")
+		let older <- web.GET("/faults/:id", 1) by Owner("key")
+		expect !markup(older).contains("Marked as fixed")
 	}
 
 	case "the latest 20 sightings are kept" {
@@ -659,7 +686,7 @@ suite faults.monitor {
 		) == [Some("src/shop/api.bynk:6")]
 		let other <- api.GET("/api/v1/faults", Asked { worker: "blog" }, asReader()) by Visitor
 		expect listed(other).isEmpty()
-		let _ <- Store.run(ignoreSql(1))
+		let _ <- Store.run(ignoreSql(1, "Ali", Instant.fromEpochMillis(5000)))
 		let none <- api.GET("/api/v1/faults", Asked {}, asReader()) by Visitor
 		expect listed(none).isEmpty()
 		let every <- api.GET("/api/v1/faults", Asked { all: true }, asReader()) by Visitor
@@ -793,7 +820,7 @@ suite faults.monitor {
 		}
 		stub Fetch.sendWith(_, _) returns hookAnswer(200)
 		let _ <- collect.trace([run(6, 1000)])
-		let _ <- Store.run(markFixedSql(1, Instant.fromEpochMillis(5000)))
+		let _ <- Store.run(markFixedSql(1, "Ali", Instant.fromEpochMillis(5000)))
 		let _ <- collect.trace([run(6, 6000)])
 		expect Fetch.sendWith called 2 times
 		expect Fetch.sendWith called with req.headers.get("webhook-id") == Some("fault-1-6000")
@@ -923,7 +950,7 @@ suite faults.monitor {
 		}
 		stub Fetch.sendWith(_, _) returns hookAnswer(200)
 		let _ <- collect.trace([run(6, 1000)])
-		let _ <- Store.run(ignoreSql(1))
+		let _ <- Store.run(ignoreSql(1, "Ali", Instant.fromEpochMillis(5000)))
 		let _ <- collect.trace([run(6, 6000)])
 		let _ <- Store.run(reopenSql(1))
 		let _ <- mailer.schedule("* * * * *")

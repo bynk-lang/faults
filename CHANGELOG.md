@@ -10,6 +10,7 @@ What changed in each release of Bynk Faults, newest first. To update your copy, 
   administrators. The access key still works.
 - **If you set `SIGN_IN_BY_EMAIL = yes`**, write `ADMIN = <your address>` in its place.
   `deploy.sh` stops and says so until you do, and your copy runs on as it was.
+- A fault says who marked it as fixed or ignored, and when.
 - Everyone signs in again once after this update.
 
 ## 0.3.0 (1 January 2027)

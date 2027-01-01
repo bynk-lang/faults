@@ -33,6 +33,8 @@ type Fault = {
 	fixedVersion: Option[String],
 	builtFrom: Option[String],
 	opened: Option[Int],
+	markedBy: Option[String],
+	markedAt: Option[Int],
 }
 
 ---
@@ -270,9 +272,10 @@ fn admit(kind: String, detail: String) -> Effect[()] given Clock, Logger, Store 
 	let _ <- Store.run(troubleSql(kind, detail, now))
 }
 
-fn markFixedSql(id: Int, now: Instant) -> Sql {
+fn markFixedSql(id: Int, by: String, now: Instant) -> Sql {
 	sql"""
-	UPDATE faults SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = NULL
+	UPDATE faults SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = NULL,
+		markedBy = \(by), markedAt = \(now.toEpochMillis())
 	WHERE id = \(id)
 	"""
 }
@@ -280,16 +283,21 @@ fn markFixedSql(id: Int, now: Instant) -> Sql {
 ---
 Marks a fault as fixed in the version after the one it was last seen in.
 ---
-fn markFixedNextSql(id: Int, now: Instant) -> Sql {
+fn markFixedNextSql(id: Int, by: String, now: Instant) -> Sql {
 	sql"""
 	UPDATE faults
-	SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = version
+	SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = version,
+		markedBy = \(by), markedAt = \(now.toEpochMillis())
 	WHERE id = \(id)
 	"""
 }
 
-fn ignoreSql(id: Int) -> Sql {
-	sql"UPDATE faults SET open = 0, ignored = 1 WHERE id = \(id)"
+fn ignoreSql(id: Int, by: String, now: Instant) -> Sql {
+	sql"""
+	UPDATE faults
+	SET open = 0, ignored = 1, markedBy = \(by), markedAt = \(now.toEpochMillis())
+	WHERE id = \(id)
+	"""
 }
 
 ---
@@ -298,7 +306,8 @@ Opens a fault again by hand, as if it had never been marked. No email or webhook
 fn reopenSql(id: Int) -> Sql {
 	sql"""
 	UPDATE faults
-	SET open = 1, ignored = 0, told = 1, hooked = 1, fixedAt = NULL, fixedVersion = NULL
+	SET open = 1, ignored = 0, told = 1, hooked = 1, fixedAt = NULL, fixedVersion = NULL,
+		markedBy = NULL, markedAt = NULL
 	WHERE id = \(id)
 	"""
 }
