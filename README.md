@@ -13,7 +13,7 @@ December 2026: [tell us](https://github.com/bynk-lang/faults/issues) what goes w
 
 ## What you need
 
-- Bynk 1.5.1 or later, to deploy it. The Workers it watches can be on an older one, but
+- Bynk 1.6.0 or later, to deploy it. The Workers it watches can be on an older one, but
   those built with 1.4.0 or later tell it more, and only those deployed with 1.5.1 or
   later link to their source.
 - Workers Paid, in the account that holds the Workers you want to watch.
