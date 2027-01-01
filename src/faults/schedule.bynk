@@ -1,0 +1,158 @@
+commons faults.schedule
+
+// When a cron schedule is next due, as Cloudflare reads one: five fields in UTC, with
+// `1` as Sunday, and its own day forms `L`, `LW`, `15W`, `FRIL` and `6#2`.
+---
+A day, with what the day fields of a schedule ask about it. `weekday` is 1 on a Sunday.
+---
+type Day = {
+	month: Int,
+	date: Int,
+	length: Int,
+	weekday: Int,
+}
+
+const MonthNames: String = "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC"
+
+const DayNames: String = "SUNMONTUEWEDTHUFRISAT"
+
+fn lengthOf(year: Int, month: Int) -> Int {
+	match month {
+		2 => if year.rem(4) == 0 && (year.rem(100) != 0 || year.rem(400) == 0) { 29 } else { 28 },
+		4 | 6 | 9 | 11 => 30,
+		_ => 31,
+	}
+}
+
+---
+The day that is `n` days after 1 January 1970, a Thursday. Years are counted from a
+March, so that a leap day comes last in one.
+---
+fn dayAt(n: Int) -> Day {
+	let days = n + 719468
+	let era = days / 146097
+	let inEra = days.rem(146097)
+	let yearOfEra = (inEra - inEra / 1460 + inEra / 36524 - inEra / 146096) / 365
+	let inYear = inEra - (365 * yearOfEra + yearOfEra / 4 - yearOfEra / 100)
+	let fromMarch = (5 * inYear + 2) / 153
+	let month = if fromMarch < 10 { fromMarch + 3 } else { fromMarch - 9 }
+	let year = yearOfEra + era * 400 + (if month <= 2 { 1 } else { 0 })
+	Day {
+		month: month,
+		date: inYear - (153 * fromMarch + 2) / 5 + 1,
+		length: lengthOf(year, month),
+		weekday: (n + 4).rem(7) + 1,
+	}
+}
+
+---
+A number, or a month or a weekday by its three letters.
+---
+fn valueOf(text: String, names: String) -> Option[Int] {
+	if text.length() == 3 {
+		names.indexOf(text.toUpper()).filter((i) => i.rem(3) == 0).map((i) => i / 3 + 1)
+	} else {
+		Int.parse(text)
+	}
+}
+
+---
+Whether one item of a field takes `v`: `*`, a value, a range, or either with a step.
+An item that can't be read takes nothing.
+---
+fn itemTakes(item: String, v: Int, low: Int, names: String) -> Bool {
+	let parts = item.split("/")
+	let body = parts.get(0).getOrElse("")
+	let step = parts.get(1).map((s) => Int.parse(s).getOrElse(0)).getOrElse(1)
+	let ends = body.split("-").map((t) => valueOf(t, names))
+	let first = if body == "*" { Some(low) } else { ends.get(0).andThen((e) => e) }
+	let last = if body == "*" { Some(v) } else { ends.last().andThen((e) => e) }
+	match first {
+		Some(a) => step > 0 && v >= a && last.any((b) => v <= b) && (v - a).rem(step) == 0,
+		None => false,
+	}
+}
+
+fn takes(field: String, v: Int, low: Int, names: String) -> Bool {
+	field.split(",").any((item) => itemTakes(item, v, low, names))
+}
+
+---
+The weekday nearest to a date, without leaving its month.
+---
+fn nearest(date: Int, day: Day) -> Int {
+	match (day.weekday + 34 + date - day.date).rem(7) + 1 {
+		1 => if date == day.length { date - 2 } else { date + 1 },
+		7 => if date == 1 { 3 } else { date - 1 },
+		_ => date,
+	}
+}
+
+fn dateTakes(item: String, day: Day) -> Bool {
+	if item == "L" {
+		day.date == day.length
+	} else if item == "LW" {
+		day.date == nearest(day.length, day)
+	} else if item.endsWith("W") {
+		Int.parse(item.slice(0, item.length() - 1)).any((d) => d <= day.length
+			&& day.date == nearest(d, day))
+	} else {
+		itemTakes(item, day.date, 1, "")
+	}
+}
+
+fn weekdayTakes(item: String, day: Day) -> Bool {
+	let upper = item.toUpper()
+	match upper.indexOf("#") {
+		Some(hash) => {
+			let nth = Int.parse(upper.slice(hash + 1, upper.length()))
+			valueOf(upper.slice(0, hash), DayNames) == Some(day.weekday)
+				&& nth == Some((day.date - 1) / 7 + 1)
+		},
+		None => if upper.endsWith("L") {
+			valueOf(upper.slice(0, upper.length() - 1), DayNames) == Some(day.weekday)
+				&& day.date + 7 > day.length
+		} else {
+			itemTakes(upper, day.weekday, 1, DayNames)
+		},
+	}
+}
+
+---
+Whether a schedule runs on a day. With both a date and a weekday asked for, either is
+enough, and only a plain `*` asks for none. Cloudflare's own parser, `saffron`, does the same.
+---
+fn runsOn(dates: String, months: String, weekdays: String, day: Day) -> Bool {
+	let byDate = dates.split(",").any((item) => dateTakes(item, day))
+	let byWeekday = weekdays.split(",").any((item) => weekdayTakes(item, day))
+	let either = dates != "*" && weekdays != "*"
+	takes(months, day.month, 1, MonthNames)
+		&& (if either { byDate || byWeekday } else { byDate && byWeekday })
+}
+
+---
+The first minute after `after` that a schedule names, or `None` for one that can't be
+read, or that names no day in the next four years.
+---
+fn nextDue(cron: String, after: Instant) -> Option[Instant] {
+	match cron.split(" ") {
+		[minutes, hours, dates, months, weekdays] => {
+			let start = after.toEpochMillis() / 60000 + 1
+			let today = start / 1440
+			let times = List.range(0, 24).filter((h) => takes(hours, h, 0, "")).flatMap((h) => List
+				.range(0, 60)
+				.filter((m) => takes(minutes, m, 0, ""))
+				.map((m) => h * 60 + m))
+			let later: Option[Int] = if runsOn(dates, months, weekdays, dayAt(today)) {
+				times.find((t) => t >= start.rem(1440)).map((t) => today * 1440 + t)
+			} else {
+				None
+			}
+			later.orElse(() => times.first().andThen((t) => List
+				.range(today + 1, today + 1462)
+				.find((n) => runsOn(dates, months, weekdays, dayAt(n)))
+				.map((n) => n * 1440 + t))).map((minute) => Instant.fromEpochMillis(minute * 60000))
+		},
+		_ => None,
+	}
+}

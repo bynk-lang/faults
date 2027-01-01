@@ -1,6 +1,6 @@
 suite faults.monitor {
 	consumes bynk { Clock, Fetch, FetchError, Random, Response, Secret }
-	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome, TraceRequest }
+	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome, TraceRequest, TraceSchedule }
 
 	fn stackAt(line: Int) -> String {
 		"Error: boom\n    at pick (../../../../src/shop/api.bynk:\(line):3)"
@@ -1293,5 +1293,150 @@ suite faults.monitor {
 			address: "eve@shop.test",
 		}) by Owner("9")
 		expect added is PageError(403, _)
+	}
+
+	// 2027-01-01T06:00:29Z: Cloudflare's times are some seconds into the minute.
+	const Six: Int = 1798783229000
+
+	fn ranAt(at: Int, version: String) -> TraceEvent {
+		TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			version: Some(version),
+			schedule: Some(TraceSchedule { cron: "0 6 * * *", at: Instant.fromEpochMillis(at) }),
+		}
+	}
+
+	fn hoursOn(hours: Int) -> Instant {
+		Instant.fromEpochMillis(Six + hours * 3600000)
+	}
+
+	case "a job that doesn't run when it is due is one fault, and says when it was due" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let early <- checkJobs(Instant.fromEpochMillis(1798870740000))
+		expect !early
+		let late <- checkJobs(Instant.fromEpochMillis(1798870800000))
+		expect late
+		let again <- checkJobs(hoursOn(100))
+		expect !again
+		let faults <- all()
+		expect faults.map(
+			(f) => "\(f.kind), \(f.worker), \(f.handler), \(f.sightings)"
+		) == ["Job didn't run, shop-api, cron `0 6 * * *`, 1"]
+		expect faults.map(
+			(f) => f.message
+		) == [
+			"It was due at 2027-01-02 06:00 UTC and hadn't reported 20 minutes later. It last ran at 2027-01-01 06:00 UTC. If you removed this job or changed its schedule, mark this as fixed.",
+		]
+	}
+
+	case "a missed job's email says when it was due" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		let _ <- post()
+		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Job didn't run at shop-api, cron `0 6 * * *`"
+		expect Alerts.send called with message.text.any((t) => t.startsWith("It was due at 2027-01-02 06:00 UTC"))
+	}
+
+	case "a missed job whose Worker was deployed since says so" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- Store.run(hearSql("shop-api", Some("v-2"), hoursOn(1)))
+		let _ <- checkJobs(hoursOn(25))
+		let faults <- all()
+		expect faults.all((f) => f.message.contains("The Worker has been deployed since then."))
+	}
+
+	case "a job that runs again is fixed by itself, and is a new alert if it stops again" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		do hearJobs([ranAt(Six + 172800000, "v-1")], hoursOn(48))
+		let back <- all()
+		expect back.map((f) => f.open) == [0]
+		let r <- web.GET("/faults/:id", 1) by Owner("key")
+		expect markup(r).contains("The job ran again")
+		let _ <- Store.run(toldSql(1))
+		let _ <- checkJobs(hoursOn(73))
+		let gone <- all()
+		expect gone.map((f) => [f.open, f.sightings]) == [[1, 2]]
+		let untold <- Store.select[Fault](untoldSql())
+		expect untold.getOrElse([]).length() == 1
+	}
+
+	case "an ignored job stays ignored when it is missed again" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		let _ <- Store.run(ignoreSql(1, "Ali", hoursOn(26)))
+		do hearJobs([ranAt(Six + 172800000, "v-1")], hoursOn(48))
+		let _ <- checkJobs(hoursOn(73))
+		let faults <- all()
+		expect faults.map((f) => [f.open, f.ignored]) == [[0, 1]]
+	}
+
+	case "an old report that arrives late changes nothing" {
+		do hearJobs([ranAt(Six + 86400000, "v-1"), ranAt(Six, "v-1")], hoursOn(24))
+		let early <- checkJobs(hoursOn(25))
+		expect !early
+	}
+
+	case "a job that failed still ran, and one Cloudflare could not start did not" {
+		let failed = TraceEvent {
+			outcome: OutcomeException,
+			scriptName: Some("shop-api"),
+			schedule: Some(TraceSchedule { cron: "* * * * *", at: hoursOn(0) }),
+		}
+		let missing = TraceEvent {
+			outcome: OutcomeScriptNotFound,
+			scriptName: Some("shop-web"),
+			schedule: Some(TraceSchedule { cron: "* * * * *", at: hoursOn(0) }),
+		}
+		expect runsIn([failed, missing]).map((r) => r.worker) == ["shop-api"]
+	}
+
+	case "one skipped run of a job that runs every minute is no fault" {
+		let each = [0, 2].map((m) => TraceEvent {
+			outcome: OutcomeOk,
+			scriptName: Some("shop-api"),
+			schedule: Some(TraceSchedule {
+				cron: "* * * * *",
+				at: Instant.fromEpochMillis(Six + m * 60000),
+			}),
+		})
+		do hearJobs(each, hoursOn(0))
+		let soon <- checkJobs(Instant.fromEpochMillis(Six + 600000))
+		expect !soon
+		let silent <- checkJobs(Instant.fromEpochMillis(Six + 1500000))
+		expect silent
+	}
+
+	case "the page lists each job, and when it is next due" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let r <- web.GET("/", Shown {}) by Owner("key")
+		expect markup(r).contains("<code>0 6 * * *</code> in <code>shop-api</code>")
+		expect markup(r).contains("next due 2027-01-02 06:00 UTC")
+	}
+
+	case "a schedule reaches the store through a real delivery" {
+		let now <- Clock.now()
+		let _ <- collect.trace([ranAt(now.toEpochMillis(), "v-1")])
+		let jobs <- Store.select[Job](jobsSql())
+		expect jobs.getOrElse([]).map((j) => j.cron) == ["0 6 * * *"]
+	}
+
+	case "a silent job is forgotten after 90 days, and a yearly one that isn't due is kept" {
+		do hearJobs(
+			[
+				ranAt(Six, "v-1"),
+				TraceEvent {
+					outcome: OutcomeOk,
+					scriptName: Some("shop-api"),
+					schedule: Some(TraceSchedule { cron: "0 0 1 1 *", at: hoursOn(-6) }),
+				},
+			],
+			hoursOn(0)
+		)
+		let _ <- checkJobs(hoursOn(25))
+		let _ <- Store.run(forgetJobsSql(hoursOn(2400)))
+		let jobs <- Store.select[Job](jobsSql())
+		expect jobs.getOrElse([]).map((j) => j.cron) == ["0 0 1 1 *"]
 	}
 }

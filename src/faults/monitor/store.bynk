@@ -326,15 +326,24 @@ fn forgetWorkersSql(before: Instant) -> Sql {
 
 ---
 Records a sighting. Its email, if it is due one, is `post`'s to send, and its
-webhook is `callHook`'s. A failure is kept without the sighting's text, which can hold personal data.
+webhook is `callHook`'s. A failure is kept without the sighting's text, which can hold personal
+data. `false` when it was not stored.
 ---
-fn note(s: Sighting) -> Effect[()] given Clock, Logger, Store {
+fn store(s: Sighting) -> Effect[Bool] given Clock, Logger, Store {
 	let stored <- Store.run(upsertSql(s))
 	match stored {
 		Ok(_) => {
 			let _ <- Store.run(seenSql(s))
 			let _ <- Store.run(trimSql(s))
+			true
 		},
-		Err(_) => admit("store", "A fault in \(s.worker) was not stored."),
+		Err(_) => {
+			do admit("store", "A fault in \(s.worker) was not stored.")
+			false
+		},
 	}
+}
+
+fn note(s: Sighting) -> Effect[()] given Clock, Logger, Store {
+	let _ <- store(s)
 }

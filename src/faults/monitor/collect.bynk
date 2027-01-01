@@ -337,8 +337,11 @@ service collect from tail {
 	{
 		let now <- Clock.now()
 		do hear(events, now)
+		do hearJobs(events, now)
+		// `mailer` checks too. This is for when Cloudflare runs no schedules at all.
+		let missed <- checkJobs(now)
 		let sightings = events.flatMap((e) => sightingsIn(e, now))
-		if sightings.isEmpty() {
+		if sightings.isEmpty() && !missed {
 			Effect.pure(())
 		} else {
 			do sightings.forEach((s) => note(s))

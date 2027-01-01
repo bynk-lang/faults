@@ -3,6 +3,12 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
+## Unreleased
+
+- A scheduled job that doesn't run when it is due is a fault, with one email or webhook for
+  each time it goes silent. Jobs are learned from their runs and listed on the front page.
+- It needs Bynk 1.6.0 or later to deploy. The Workers it watches don't need updating.
+
 ## 0.4.0 (1 January 2027)
 
 - People: name the first administrator in `ADMIN`, in `settings`. They sign in with an
