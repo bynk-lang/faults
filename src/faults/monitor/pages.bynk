@@ -351,12 +351,30 @@ fn tracePart(trace: Option[String]) -> Html {
 }
 
 ---
+Who marked a fault, and when: nothing for one marked before this was kept.
+---
+fn markedPart(f: Fault, now: Int) -> Html {
+	match f.markedBy {
+		Some(name) => {
+			let by = if name == "" { "with the access key" } else { "by \(name)" }
+			let when = f.markedAt.getOrElse(0)
+			let back = if f.open == 1 { " Then it returned." } else { "" }
+			let what = if f.ignored == 1 { "Ignored" } else { "Marked as fixed" }
+			html"<p class=\"soft\">\(what) \(by), \(moment(when, now)).\(back)</p>"
+		},
+		None => Html.empty(),
+	}
+}
+
+---
 What can be done with a fault, and what each choice does.
 ---
-fn statePart(f: Fault) -> Html {
+fn statePart(f: Fault, now: Int) -> Html {
 	let reopen = html"<form method=\"post\" action=\"/faults/\(f.id)/open\"><button class=\"quiet\">Open it again</button></form>"
+	let marked = markedPart(f, now)
 	if f.open == 1 {
 		html"""
+		\(marked)
 		<div class="choices">
 			<form method="post" action="/faults/\(f.id)/fixed-next"><button>Fixed in the next version</button></form>
 			<form method="post" action="/faults/\(f.id)/fixed"><button class="quiet">Fixed already</button></form>
@@ -365,11 +383,11 @@ fn statePart(f: Fault) -> Html {
 		<p class="soft">A fixed fault opens again, with an email, if it returns. Choose the next version when the fix isn't deployed yet. An ignored fault is counted, and never opens or emails.</p>
 		"""
 	} else if f.ignored == 1 {
-		html"<p>Ignored. It is counted, and never opens or emails.</p>\(reopen)"
+		html"<p>It is ignored: it is counted, and never opens or emails.</p>\(marked)\(reopen)"
 	} else if f.fixedVersion.isSome() {
-		html"<p>Marked as fixed in the version after <code>\(f.fixedVersion.getOrElse(""))</code>. It opens again if it happens in another version.</p>\(reopen)"
+		html"<p>It is fixed in the version after <code>\(f.fixedVersion.getOrElse(""))</code>. It opens again if it happens in another version.</p>\(marked)\(reopen)"
 	} else {
-		html"<p>Marked as fixed. It opens again if it happens again.</p>\(reopen)"
+		html"<p>It is fixed. It opens again if it happens again.</p>\(marked)\(reopen)"
 	}
 }
 
@@ -463,7 +481,7 @@ fn faultPage(who: Who, f: Fault, seen: List[Seen], now: Int) -> Html {
 			\(commitPart(f.builtFrom))
 			<dt>First version</dt><dd>\(f.firstVersion.getOrElse("Not known"))</dd>
 		</dl>
-		\(statePart(f))
+		\(statePart(f, now))
 		\(seenPart(seen, now))
 		\(agentPart(f))
 		"""
