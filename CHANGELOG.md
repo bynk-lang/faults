@@ -3,6 +3,15 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
+## Unreleased
+
+- People: name the first administrator in `ADMIN`, in `settings`. They sign in with an
+  emailed link and add others, who each sign in as themselves, as members or
+  administrators. The access key still works.
+- **If you set `SIGN_IN_BY_EMAIL = yes`**, write `ADMIN = <your address>` in its place.
+  `deploy.sh` stops and says so until you do, and your copy runs on as it was.
+- Everyone signs in again once after this update.
+
 ## 0.3.0 (1 January 2027)
 
 - Webhooks: each new or returned fault can also go to an address of yours, signed as

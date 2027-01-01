@@ -3,21 +3,17 @@ context faults.monitor
 uses bynk.html
 consumes bynk { Clock, Logger, Random }
 consumes bynk.crypto { Crypto, Digest }
-consumes bynk.cloudflare { EmailMessage, Sql }
+consumes bynk.cloudflare { EmailError, EmailMessage, Sql }
 
-// Signing in with a link sent to ALERT_TO, for a copy whose SIGN_IN_BY_EMAIL is "yes". Off
-// unless it is asked for, because it lets in anyone who can read that inbox.
-
-const SignInByEmail: String = env(SIGN_IN_BY_EMAIL, "")
-
-fn emailSignIn() -> Bool {
-	SignInByEmail == "yes"
-}
+// Signing in with an emailed link, for a copy that ADMIN names an administrator of. A link
+// goes only to the address of someone in `people`.
 
 ---
-What a form that asks for a link sends: the fault to go on to, `0` for none.
+What the form that asks for a link sends: whose it is, and the fault to go on to, `0`
+for none.
 ---
 type LinkRequest = {
+	address: String = "",
 	fault: Int = 0,
 }
 
@@ -31,17 +27,29 @@ fn digestOf(token: String) -> Effect[String] given Crypto {
 	digest.toHex()
 }
 
----
-Keeps a new link, unless one was sent in the last minute or five in the last hour. So a
-stranger who presses the button can't fill the inbox. The count is for the whole copy, as
-all its links go to one place.
----
-fn keepLinkSql(digest: String, now: Instant) -> Sql {
+fn addressedSql(address: String, first: String) -> Sql {
 	sql"""
-	INSERT INTO links (digest, sentAt)
-	SELECT \(digest), \(now.toEpochMillis())
-	WHERE NOT EXISTS (SELECT 1 FROM links WHERE sentAt > \((now - 1.minute).toEpochMillis()))
-		AND (SELECT count(*) FROM links WHERE sentAt > \((now - 1.hour).toEpochMillis())) < 5
+	FROM people
+	WHERE address = \(address) AND \(first) <> '' AND (role <> 'first' OR address = \(first))
+	"""
+}
+
+---
+Keeps a new link, unless this person was sent one in the last minute or five in the last
+hour. So a stranger who knows an address can't fill its inbox.
+---
+fn keepLinkSql(digest: String, person: Int, now: Instant) -> Sql {
+	sql"""
+	INSERT INTO links (digest, sentAt, person)
+	SELECT \(digest), \(now.toEpochMillis()), \(person)
+	WHERE NOT EXISTS (
+			SELECT 1 FROM links
+			WHERE person = \(person) AND sentAt > \((now - 1.minute).toEpochMillis())
+		)
+		AND (
+			SELECT count(*) FROM links
+			WHERE person = \(person) AND sentAt > \((now - 1.hour).toEpochMillis())
+		) < 5
 	"""
 }
 
@@ -50,20 +58,31 @@ fn forgetLinksSql(now: Instant) -> Sql {
 }
 
 ---
-Uses a link up. Only one of two tries at once changes the row.
+Whose link this is, while it still works and they may still sign in.
 ---
-fn useLinkSql(digest: String, now: Instant) -> Sql {
+fn linkedSql(digest: String, first: String, now: Instant) -> Sql {
 	sql"""
-	UPDATE links SET used = 1
-	WHERE digest = \(digest) AND used = 0 AND sentAt > \((now - 15.minutes).toEpochMillis())
+	FROM people
+	WHERE id = (
+			SELECT person FROM links
+			WHERE digest = \(digest) AND used = 0 AND sentAt > \((now - 15.minutes).toEpochMillis())
+		)
+		AND \(first) <> '' AND (role <> 'first' OR address = \(first))
 	"""
 }
 
-fn linkMessage(token: String, fault: Int) -> EmailMessage {
+---
+Uses a link up. Only one of two tries at once changes the row.
+---
+fn useLinkSql(digest: String) -> Sql {
+	sql"UPDATE links SET used = 1 WHERE digest = \(digest) AND used = 0"
+}
+
+fn linkMessage(to: String, token: String, fault: Int) -> EmailMessage {
 	let on = if fault > 0 { "&fault=\(fault)" } else { "" }
 	EmailMessage {
 		from: "Bynk Faults <\(AlertFrom)>",
-		to: [AlertTo],
+		to: [to],
 		subject: "[\(siteLabel())] Your sign-in link",
 		text: Some([
 			"Open this to sign in to Bynk Faults. It works once, in the next 15 minutes:",
@@ -76,35 +95,46 @@ fn linkMessage(token: String, fault: Int) -> EmailMessage {
 }
 
 ---
-Emails a new link, or says in a few words why none went. The same words answer everyone,
-and they don't say where links go.
+Emails a new link to whoever has this address, if anyone does. The visitor isn't told
+which, so a failure is logged and shown on the front page. No address is in either.
 ---
-fn sendLink(fault: Int)
-	-> Effect[Result[(), String]]
-	given Alerts, Clock, Crypto, Logger, Random, Store
+fn sendLink(first: String, request: LinkRequest)
+	-> Effect[()]
+	given Clock, Crypto, Letters, Logger, Random, Store
 {
+	let address = tidy(request.address)
 	let now <- Clock.now()
-	let bytes <- Random.bytes(32)
-	let token = bytes.toHex()
-	let digest <- digestOf(token)
-	let _ <- Store.run(forgetLinksSql(now))
-	let kept <- Store.run(keepLinkSql(digest, now))
-	match kept {
-		Err(_) => {
-			do Logger.error("a sign-in link could not be stored")
-			Err("The database did not answer. Try again in a minute, or use the access key.")
-		},
-		Ok(r) => if r.changes == 0 {
-			Err("A link was sent a moment ago, or five were in the last hour. Look for the latest one, or use the access key.")
-		} else {
-			let sent <- Alerts.send(linkMessage(token, fault))
-			match sent {
-				Ok(_) => Ok(()),
-				Err(e) => {
-					do Logger.error("a sign-in link could not be emailed: \(refusal(e))")
-					// It never went, so it doesn't count towards the limits.
-					let _ <- Store.run(sql"DELETE FROM links WHERE digest = \(digest)")
-					Err("The email could not be sent. Use the access key.")
+	do settleFirst(first, now)
+	let found <- Store.firstAs[Person](addressedSql(address, first))
+	match found {
+		Err(_) => admit("sign-in", "The database did not answer."),
+		Ok(None) => Effect.pure(()),
+		Ok(Some(p)) => {
+			let bytes <- Random.bytes(32)
+			let token = bytes.toHex()
+			let digest <- digestOf(token)
+			let _ <- Store.run(forgetLinksSql(now))
+			let kept <- Store.run(keepLinkSql(digest, p.id, now))
+			match kept {
+				Err(_) => admit("sign-in", "The link could not be stored."),
+				Ok(r) => if r.changes == 0 {
+					Effect.pure(())
+				} else {
+					let sent <- Letters.send(linkMessage(p.address, token, request.fault))
+					match sent {
+						Ok(_) => {
+							let _ <- Store.run(overSql("sign-in"))
+						},
+						Err(e) => {
+							// It never went, so it doesn't count towards the limits. What Cloudflare
+							// said is left out, because it could repeat the address.
+							let _ <- Store.run(sql"DELETE FROM links WHERE digest = \(digest)")
+							admit("sign-in", match e {
+								SendFailed(_) => "Cloudflare could not send it.",
+								other => refusalTo(other),
+							})
+						},
+					}
 				},
 			}
 		},
@@ -130,75 +160,90 @@ fn linkPage(link: LinkToken) -> Html {
 }
 
 ---
-What asking for a link answers. `on` is whether this copy signs in by email.
+What asking for a link answers: the same for everyone, and as soon, so that it doesn't
+tell a stranger who uses this copy. `first` is `""` where no one signs in by email.
 ---
-fn askForLink(on: Bool, fault: Int)
+fn askForLink(first: String, request: LinkRequest)
 	-> Effect[HttpResult[()]]
-	given Alerts, Clock, Crypto, Logger, Random, Store
+	given Clock, Crypto, Letters, Logger, Random, Store
 {
-	if !on {
+	if first == "" {
 		NotFound
 	} else {
-		let sent <- sendLink(fault)
-		match sent {
-			Ok(_) => Page(
-				signedOutPage(
-					"Check your email",
-					html"<h1>Check your email</h1><p>A sign-in link is on its way to the address that gets the alerts. It works once, in the next 15 minutes.</p>"
-				)
-			),
-			Err(why) => PageError(
-				ServiceUnavailable,
-				signedOutPage(
-					"No link was sent",
-					html"<h1>No link was sent</h1><p class=\"problem\" role=\"alert\">\(why)</p><p><a href=\"/\">Back to signing in</a></p>"
-				)
-			),
-		}
+		do sendLink(first, request).detach()
+		Page(
+			signedOutPage(
+				"Check your email",
+				html"""
+				<h1>Check your email</h1>
+				<p>If that address can sign in here, a link is on its way to it. It works once, in the next 15 minutes.</p>
+				<p class="soft">Nothing after a few minutes? At most one link goes each minute, and five each hour. An administrator can check your address, and the access key always works.</p>
+				<p><a href="/sign-in">Back to signing in</a></p>
+				"""
+			)
+		)
 	}
 }
 
 ---
-What pressing the button answers: a sign-in, where the link is good, which uses it up. `on`
-is whether this copy signs in by email.
+What pressing the button answers: a sign-in as the person the link was sent to, where it
+is good, which uses it up.
 ---
-fn followLink(on: Bool, link: LinkToken)
+fn followLink(first: String, link: LinkToken)
 	-> Effect[HttpResult[()]]
 	given Clock, Crypto, Logger, Store
 {
-	if !on {
+	if first == "" {
 		NotFound
 	} else {
 		let now <- Clock.now()
 		let digest <- digestOf(link.token)
-		let used <- Store.run(useLinkSql(digest, now))
-		match used {
-			Err(_) => {
-				do Logger.error("a sign-in link could not be looked up, so no one was signed in")
-				PageError(
-					ServiceUnavailable,
-					signedOutPage(
-						"The database did not answer",
-						html"<h1>The database did not answer</h1><p class=\"problem\" role=\"alert\">You aren't signed in. Go back and try the button again in a minute.</p>"
-					)
-				)
-			},
-			Ok(r) => if r.changes == 1 {
-				let cookie <- Owner.issue("owner")
-				SeeOther(if link.fault > 0 { "/faults/\(link.fault)" } else { "/" }).withCookie(
-					cookie
-				)
-			} else {
-				PageError(
-					Forbidden,
-					signedOutPage(
-						"That link doesn't work",
-						html"<h1>That link doesn't work</h1><p class=\"problem\" role=\"alert\">It works once, for 15 minutes.</p><p><a href=\"/\">Back to signing in</a></p>"
-					)
-				)
+		let found <- Store.firstAs[Person](linkedSql(digest, first, now))
+		match found {
+			Err(_) => linkUnread(),
+			Ok(None) => badLink(),
+			Ok(Some(p)) => {
+				let used <- Store.run(useLinkSql(digest))
+				match used {
+					Err(_) => linkUnread(),
+					Ok(r) => if r.changes == 1 {
+						match Holder.of("\(p.id)") {
+							Ok(holder) => {
+								let cookie <- Owner.issue(holder)
+								SeeOther(if link.fault > 0 { "/faults/\(link.fault)" } else { "/" }).withCookie(
+									cookie
+								)
+							},
+							Err(_) => badLink(),
+						}
+					} else {
+						badLink()
+					},
+				}
 			},
 		}
 	}
+}
+
+fn badLink() -> HttpResult[()] {
+	PageError(
+		Forbidden,
+		signedOutPage(
+			"That link doesn't work",
+			html"<h1>That link doesn't work</h1><p class=\"problem\" role=\"alert\">It works once, for 15 minutes.</p><p><a href=\"/sign-in\">Back to signing in</a></p>"
+		)
+	)
+}
+
+fn linkUnread() -> Effect[HttpResult[()]] given Logger {
+	do Logger.error("a sign-in link could not be looked up, so no one was signed in")
+	PageError(
+		ServiceUnavailable,
+		signedOutPage(
+			"The database did not answer",
+			html"<h1>The database did not answer</h1><p class=\"problem\" role=\"alert\">You aren't signed in. Go back and try the button again in a minute.</p>"
+		)
+	)
 }
 
 service links from http {
@@ -211,14 +256,14 @@ service links from http {
 	on POST("/sign-in/email") (body: LinkRequest)
 		-> Effect[HttpResult[()]]
 		by v: Visitor
-		given Alerts, Clock, Crypto, Logger, Random, Store
+		given Clock, Crypto, Letters, Logger, Random, Store
 	{
-		askForLink(emailSignIn(), body.fault)
+		askForLink(firstAddress(), body)
 	}
 
 	@cache(noStore: true)
 	on GET("/sign-in/link") (query: LinkToken) -> Effect[HttpResult[()]] by v: Visitor {
-		if emailSignIn() { Page(linkPage(query)) } else { NotFound }
+		if firstAddress() != "" { Page(linkPage(query)) } else { NotFound }
 	}
 
 	@form
@@ -228,6 +273,6 @@ service links from http {
 		by v: Visitor
 		given Clock, Crypto, Logger, Store
 	{
-		followLink(emailSignIn(), body)
+		followLink(firstAddress(), body)
 	}
 }

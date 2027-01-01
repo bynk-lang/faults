@@ -42,7 +42,8 @@ young: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or 
 
 2. Fill in the `settings` file it made, and run the same command again. It creates the
    database, deploys the Worker at the domain in `SITE_URL`, and shows your access key.
-   Save the key, and commit the `bynk.deploy.lock` it wrote beside `settings`. If
+   Save the key, which is the way in when email fails, and commit the
+   `bynk.deploy.lock` it wrote beside `settings`. If
    something else already uses that domain, you are asked before it is replaced, except
    in CI.
 3. In each project you want to watch, add this to `bynk.toml` and deploy it:
@@ -52,7 +53,7 @@ young: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or 
    tail_consumers = ["foreign(\"bynk-faults\")"]
    ```
 
-4. Check it. Sign in and press **Send a test fault**: it is stored, shown and
+4. Check it. Sign in with a link sent to `ADMIN`, or with the key, and press **Send a test fault**: it is stored, shown and
    emailed. The email can take five minutes, or up to twenty just after a first deploy,
    while Cloudflare starts the schedule that sends it. Then send your Worker a request. The Worker is listed under **Watched
    Workers** within a minute.
@@ -69,16 +70,30 @@ young: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or 
   make the token under **My Profile**, **API Tokens**: it doesn't take one that belongs to
   the account. Elsewhere either kind works.
 
-## Sign in by email
+## People
 
-With `SIGN_IN_BY_EMAIL = yes` in `settings`, the sign-in page also has **Email me a sign-in
-link**, so you don't need to keep the access key. The link goes to `ALERT_TO`, works once,
-and stops working after 15 minutes. It can be opened on another device.
+`ADMIN` in `settings` is the email address of the first administrator. They sign in with a
+link sent to that address, and add other people under **People**. Each person signs in the
+same way, as themselves. A link works once, within 15 minutes, on any device.
 
-It is off by default, because anyone who reads that inbox can then sign in: leave it off
-when the alerts go to a shared address. At most one link goes each minute, and five each
-hour, so that a stranger who presses the button can't fill your inbox. The access key
-always works too, which matters when email doesn't.
+| | Member | Administrator | Access key |
+|---|---|---|---|
+| See faults, and mark them fixed or ignored | Yes | Yes | Yes |
+| Send a test fault | Yes | Yes | Yes |
+| Add and remove people | No | Yes | Yes |
+| Works when email doesn't | No | No | Yes |
+
+- Someone you add gets an email that says where to sign in. It holds no link that signs
+  them in.
+- Someone you remove is signed out at once. The person `ADMIN` names can't be removed
+  there: change `ADMIN` and deploy, and whoever it named before is out.
+- Whoever can read a person's inbox can sign in as them, so add people by their own
+  addresses, not by shared ones.
+- The sign-in page doesn't say whether an address belongs to someone. If a link doesn't
+  come, an administrator sees on the front page whether the email was refused.
+
+With `ADMIN` empty, only the access key signs in. Up to 0.3.0 there was `SIGN_IN_BY_EMAIL`
+instead: `deploy.sh` says what to write in its place, and changes nothing until you have.
 
 ## What counts as a fault
 
@@ -215,9 +230,10 @@ and path that were asked for are known. Every part that could be a value is repl
 ## What it keeps
 
 A fault's message and stack can hold your users' data, if your code puts it in an error.
-Both are stored in your database and shown to whoever holds the access key. The read key
+Both are stored in your database and shown to everyone who can sign in. The read key
 gives the message too, when asked for it. Emails and webhooks leave them out. A fault not seen for 90
-days is deleted, and so is a Worker not heard from.
+days is deleted, and so is a Worker not heard from. The names and addresses of people are
+kept until you remove them.
 
 The database is kept in the EU. To keep it elsewhere, change `@jurisdiction` in
 `src/faults/monitor/store.bynk` before the first deploy: it can't be changed after.

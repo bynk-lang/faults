@@ -58,8 +58,9 @@ settings="$folder/settings"
 lock="$folder/bynk.deploy.lock"
 
 # The file is read, never run. Only these names are settings.
-names="ALERT_TO ALERT_FROM SITE_URL SITE_NAME ACCOUNT_ID SOURCES SIGN_IN_BY_EMAIL"
-unknown=$(awk -v names=" $names " '
+names="ADMIN ALERT_TO ALERT_FROM SITE_URL SITE_NAME ACCOUNT_ID SOURCES"
+# 0.3.0 had SIGN_IN_BY_EMAIL, which ADMIN took the place of.
+unknown=$(awk -v names=" $names SIGN_IN_BY_EMAIL " '
   /^[ \t]*(#|\r?$)/ { next }
   { name = $0; sub(/[ \t]*=.*/, "", name); sub(/^[ \t]*/, "", name)
     if ($0 !~ /=/ || index(names, " " name " ") == 0) print "line " NR
@@ -78,8 +79,7 @@ site_url=${site_url%/}
 site_name=$(setting SITE_NAME)
 account_id=$(setting ACCOUNT_ID)
 sources=$(setting SOURCES)
-sign_in_by_email=$(setting SIGN_IN_BY_EMAIL)
-[ "$sign_in_by_email" != no ] || sign_in_by_email=""
+admin=$(setting ADMIN)
 
 wrong=""
 problem() { wrong="$wrong"$'\n'"  $1"; }
@@ -89,13 +89,23 @@ address='^[^[:space:]"\\@]+@[A-Za-z0-9.-]+\.[A-Za-z]+$'
 [[ "$site_url" =~ ^https://[A-Za-z0-9.-]+$ ]] || problem "SITE_URL must be https:// and a domain, with no path"
 case "$site_name" in *[\"\\]*) problem "SITE_NAME can't have a quotation mark or a backslash" ;; esac
 [[ "$account_id" =~ ^[0-9a-f]{32}$ ]] || problem "ACCOUNT_ID must be the account's id, 32 letters and digits (npx wrangler whoami lists yours)"
-case "$sign_in_by_email" in '' | yes) ;; *) problem "SIGN_IN_BY_EMAIL must be yes, no or empty" ;; esac
+[ -z "$admin" ] || [[ "$admin" =~ $address ]] || problem "ADMIN must be one email address, or empty"
+case "$(setting SIGN_IN_BY_EMAIL)" in
+  '' | no) ;;
+  *)
+    if [ -z "$admin" ]; then
+      problem "SIGN_IN_BY_EMAIL has been replaced: write ADMIN = <the address of who runs this copy> in its place"
+    else
+      echo "SIGN_IN_BY_EMAIL does nothing now that there is ADMIN. Take it out of $settings."
+    fi
+    ;;
+esac
 source_entry='^([a-z0-9_-]+=)?https://[^[:space:]"\{}]+\{commit\}[^[:space:]"\{}]*$'
 read -ra entries <<< "$sources"
 for value in ${entries[@]+"${entries[@]}"}; do
   [[ "$value" =~ $source_entry ]] || problem "SOURCES: $value must be https://…{commit}…, or <worker>= and that"
 done
-for value in "$alert_to" "$alert_from" "$site_url"; do
+for value in "$admin" "$alert_to" "$alert_from" "$site_url"; do
   case "$value" in
     *[@./]example.com) problem "$value is still the example" ;;
   esac
@@ -138,8 +148,8 @@ if [ -f "$lock" ] && grep -q '^deployed = true' "$lock"; then first=false; fi
 
 # Each setting replaces its line in bynk.toml. The values were checked above, and go in by
 # environment because awk would read a backslash in a -v value.
-ALERT_TO="$alert_to" ALERT_FROM="$alert_from" SITE_URL="$site_url" \
-  SITE_NAME="$site_name" ACCOUNT_ID="$account_id" SOURCES="$sources" SIGN_IN_BY_EMAIL="$sign_in_by_email" awk -v names="$names" '
+ADMIN="$admin" ALERT_TO="$alert_to" ALERT_FROM="$alert_from" SITE_URL="$site_url" \
+  SITE_NAME="$site_name" ACCOUNT_ID="$account_id" SOURCES="$sources" awk -v names="$names" '
     BEGIN { count = split(names, list, " ") }
     { for (i = 1; i <= count; i++) if (index($0, list[i] " = ") == 1) {
         print list[i] " = \"" ENVIRON[list[i]] "\""; done++; next }

@@ -32,12 +32,16 @@ fn backLink() -> Html {
 	html"<nav class=\"back\"><a href=\"/\"><span aria-hidden=\"true\">←</span> All faults</a></nav>"
 }
 
-fn signedInPage(title: String, content: Html) -> Html {
+---
+A page for whoever is signed in, with their name above it.
+---
+fn signedInPage(who: Who, title: String, content: Html) -> Html {
+	let people = if who.admin { html"<a href=\"/people\">People</a>" } else { Html.empty() }
 	shell.fill(
 		Shell {
 			title: "\(title) · \(siteLabel()) · Bynk Faults",
 			site: siteLabel(),
-			account: html"<form method=\"post\" action=\"/sign-out\"><button class=\"quiet\">Sign out</button></form>",
+			account: html"<div class=\"account\"><span class=\"soft\">\(who.name)</span>\(people)<form method=\"post\" action=\"/sign-out\"><button class=\"quiet\">Sign out</button></form></div>",
 			content: content,
 		}
 	)
@@ -53,39 +57,44 @@ fn signedOutPage(title: String, content: Html) -> Html {
 }
 
 ---
-The sign-in form. `fault` is the fault the visitor asked for, `0` for none: an
-email links to one, and signing in goes on to it. `byEmail` adds the button that asks for a link.
+The sign-in form. `problem` is why the last try failed. `fault` is the fault the visitor
+asked for, `0` for none: an email links to one, and signing in goes on to it. `byEmail`
+asks for an address first, and folds the access key away.
 ---
-fn signInPage(refused: Bool, fault: Int, byEmail: Bool) -> Html {
-	let problem = if refused {
-		html"<p class=\"problem\" role=\"alert\"><strong>That isn't the access key.</strong> It is the <code>ACCESS_KEY</code> secret of this Worker.</p>"
-	} else {
+fn signInPage(problem: String, fault: Int, byEmail: Bool) -> Html {
+	let said = if problem == "" {
 		Html.empty()
+	} else {
+		html"<p class=\"problem\" role=\"alert\">\(problem)</p>"
 	}
-	let email = if byEmail {
+	let key = html"""
+	<form method="post" action="/sign-in">
+		<input type="hidden" name="fault" value="\(fault)">
+		<label for="key">Access key</label>
+		<input id="key" name="key" type="password" autocomplete="current-password" required>
+		<button>Sign in</button>
+	</form>
+	"""
+	let forms = if byEmail {
+		let inside = html"<summary>Use the access key</summary><div class=\"after\">\(key)</div>"
+		let other = if problem == "" {
+			html"<details class=\"after\">\(inside)</details>"
+		} else {
+			html"<details class=\"after\" open>\(inside)</details>"
+		}
 		html"""
-		<form class="or" method="post" action="/sign-in/email">
+		<form method="post" action="/sign-in/email">
 			<input type="hidden" name="fault" value="\(fault)">
-			<button class="quiet">Email me a sign-in link</button>
+			<label for="address">Email</label>
+			<input id="address" name="address" type="email" autocomplete="email" maxlength="254" required>
+			<button>Email me a sign-in link</button>
 		</form>
+		\(other)
 		"""
 	} else {
-		Html.empty()
+		key
 	}
-	signedOutPage(
-		"Sign in",
-		html"""
-		<h1>Sign in</h1>
-		\(problem)
-		<form method="post" action="/sign-in">
-			<input type="hidden" name="fault" value="\(fault)">
-			<label for="key">Access key</label>
-			<input id="key" name="key" type="password" autocomplete="current-password" required>
-			<button>Sign in</button>
-		</form>
-		\(email)
-		"""
-	)
+	signedOutPage("Sign in", html"<h1>Sign in</h1>\(said)\(forms)")
 }
 
 ---
@@ -153,6 +162,8 @@ fn troubleList(troubles: List[Trouble], now: Int) -> Html {
 					"Some faults were not stored."
 				} else if t.kind == "webhook" {
 					"Webhooks are not being sent."
+				} else if t.kind == "sign-in" {
+					"A sign-in link was not emailed."
 				} else {
 					"Alert emails are not being sent."
 				}
@@ -191,6 +202,7 @@ fn workersPart(workers: List[Watched], now: Int) -> Html {
 }
 
 fn listPage(
+	who: Who,
 	faults: List[Fault],
 	workers: List[Watched],
 	troubles: List[Trouble],
@@ -227,6 +239,7 @@ fn listPage(
 		html"<p class=\"soft\">These are the latest \(ListLimit), open ones first. There may be more.</p>"
 	}
 	signedInPage(
+		who,
 		"Faults",
 		html"\(troubleList(troubles, now))\(only)\(first)\(second)\(third)\(more)\(workersPart(workers, now))"
 	)
@@ -427,9 +440,10 @@ fn agentPart(f: Fault) -> Html {
 	"""
 }
 
-fn faultPage(f: Fault, seen: List[Seen], now: Int) -> Html {
+fn faultPage(who: Who, f: Fault, seen: List[Seen], now: Int) -> Html {
 	let handler = if handlerOf(f) == "" { "Not known" } else { handlerOf(f) }
 	signedInPage(
+		who,
 		f.kind,
 		html"""
 		\(backLink())
@@ -456,6 +470,6 @@ fn faultPage(f: Fault, seen: List[Seen], now: Int) -> Html {
 	)
 }
 
-fn problemPage(title: String, detail: String) -> Html {
-	signedInPage(title, html"\(backLink())<h1>\(title)</h1><p>\(detail)</p>")
+fn problemPage(who: Who, title: String, detail: String) -> Html {
+	signedInPage(who, title, html"\(backLink())<h1>\(title)</h1><p>\(detail)</p>")
 }

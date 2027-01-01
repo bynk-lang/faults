@@ -1,12 +1,12 @@
 # The settings of one copy of Bynk Faults. Keep this file, and the bynk.deploy.lock
 # that a deploy writes beside it, in a repository of your own. Neither holds a secret.
 
-# Who gets the emails. One address.
-ALERT_TO = you@example.com
+# You, or whoever runs this copy. One address. They sign in with a link sent to it, and
+# add other people. Leave it empty to sign in with the access key alone.
+ADMIN = you@example.com
 
-# Write yes to add "Email me a sign-in link" to the sign-in page, so that you don't need
-# the access key. The link goes to ALERT_TO: anyone who reads that inbox can sign in.
-SIGN_IN_BY_EMAIL =
+# Who gets the emails about faults. One address, which can be a shared one.
+ALERT_TO = you@example.com
 
 # Who they come from: an address on a domain with Email Sending enabled.
 ALERT_FROM = faults@example.com

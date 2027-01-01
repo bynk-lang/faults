@@ -1,0 +1,481 @@
+context faults.monitor
+
+uses bynk.html
+consumes bynk { Clock, Logger }
+consumes bynk.cloudflare { Email, EmailError, EmailMessage, Sql }
+
+// Who may sign in, and what each may do. ADMIN names the first administrator, who adds the
+// others. Without it there is only the access key, whose holder may do everything.
+
+const Admin: String = env(ADMIN, "")
+
+---
+An address as it is stored and compared.
+---
+fn tidy(address: String) -> String {
+	address.trim().toLower()
+}
+
+---
+The first administrator's address, or `""` where only the access key signs in.
+---
+fn firstAddress() -> String {
+	tidy(Admin)
+}
+
+---
+Sends sign-in links and invitations. It can't list its recipients, as `Alerts` does,
+because people are added after the deploy. So each address must come from `people`.
+---
+capability Letters = Email @allowedSenders([AlertFrom])
+
+type Person = {
+	id: Int,
+	address: String,
+	name: String,
+	role: String,
+}
+
+---
+Whoever is signed in. `id` is 0 for the access key.
+---
+type Who = {
+	id: Int,
+	name: String,
+	admin: Bool,
+}
+
+const KeyHolder: String = "key"
+
+fn keyWho() -> Who {
+	Who {
+		id: 0,
+		name: "Access key",
+		admin: true,
+	}
+}
+
+fn runsPeople(p: Person, first: String) -> Bool {
+	p.role != "member" || p.address == first
+}
+
+fn whoOf(p: Person, first: String) -> Who {
+	Who {
+		id: p.id,
+		name: p.name,
+		admin: runsPeople(p, first),
+	}
+}
+
+---
+Everyone who may sign in. Whoever ADMIN named before isn't among them.
+---
+fn peopleSql(first: String) -> Sql {
+	sql"""
+	FROM people
+	WHERE \(first) <> '' AND (role <> 'first' OR address = \(first))
+	ORDER BY address <> \(first), name, id
+	"""
+}
+
+fn personSql(id: Int, first: String) -> Sql {
+	sql"""
+	FROM people
+	WHERE id = \(id) AND \(first) <> '' AND (role <> 'first' OR address = \(first))
+	"""
+}
+
+---
+Who a cookie belongs to now: `None` for someone who has been removed since it was given.
+Asked on every page, so that removing someone takes effect at once.
+---
+fn whoIs(first: String, holder: Holder) -> Effect[Result[Option[Who], ()]] given Store {
+	if holder == KeyHolder {
+		Ok(Some(keyWho()))
+	} else {
+		match Int.parse(holder) {
+			None => Ok(None),
+			Some(id) => {
+				let row <- Store.firstAs[Person](personSql(id, first))
+				match row {
+					Ok(found) => Ok(found.map((p) => whoOf(p, first))),
+					Err(_) => Err(()),
+				}
+			},
+		}
+	}
+}
+
+---
+Runs `then` for whoever is signed in. Anyone else gets the sign-in form, which goes on
+to `fault`.
+---
+fn asPerson(first: String, holder: Holder, fault: Int, then: Who -> Effect[HttpResult[()]])
+	-> Effect[HttpResult[()]]
+	given Logger, Store
+{
+	let who <- whoIs(first, holder)
+	match who {
+		Ok(Some(w)) => then(w),
+		Ok(None) => PageError(Forbidden, signInPage("", fault, first != "")),
+		Err(_) => {
+			do Logger.error("who is signed in could not be looked up")
+			PageError(
+				ServiceUnavailable,
+				signedOutPage(
+					"The database did not answer",
+					html"<h1>The database did not answer</h1><p>Try again in a minute, or <a href=\"/sign-in\">use the access key</a>.</p>"
+				)
+			)
+		},
+	}
+}
+
+---
+Runs `then` for an administrator, and tells anyone else who can help.
+---
+fn asAdmin(first: String, holder: Holder, then: Who -> Effect[HttpResult[()]])
+	-> Effect[HttpResult[()]]
+	given Logger, Store
+{
+	asPerson(first, holder, 0, (who) => if who.admin {
+		then(who)
+	} else {
+		PageError(
+			Forbidden,
+			problemPage(
+				who,
+				"Only for administrators",
+				"Ask an administrator to add or remove people."
+			)
+		)
+	})
+}
+
+---
+Forgets whoever ADMIN named before, so that they can be added again as anyone else is.
+---
+fn forgetFirstSql(first: String) -> Sql {
+	sql"DELETE FROM people WHERE role = 'first' AND address <> \(first)"
+}
+
+---
+Keeps the person ADMIN names, under the first part of their address, unless they are
+there already.
+---
+fn keepFirstSql(first: String, now: Instant) -> Sql {
+	sql"""
+	INSERT INTO people (address, name, role, addedAt)
+	VALUES (\(first), \(first.split("@").first().getOrElse(first)), 'first', \(now.toEpochMillis()))
+	ON CONFLICT (address) DO NOTHING
+	"""
+}
+
+---
+Makes the stored first administrator the one ADMIN names. If that fails, whoever needs the
+row isn't found, and can try again.
+---
+fn settleFirst(first: String, now: Instant) -> Effect[()] given Store {
+	let _ <- Store.run(forgetFirstSql(first))
+	let _ <- Store.run(keepFirstSql(first, now))
+}
+
+fn addSql(p: NewPerson, now: Instant) -> Sql {
+	sql"""
+	INSERT INTO people (address, name, role, addedAt)
+	VALUES (\(p.address), \(p.name), \(if p.admin { "admin" } else { "member" }), \(now.toEpochMillis()))
+	ON CONFLICT (address) DO NOTHING
+	"""
+}
+
+---
+Removes someone: not the person ADMIN names, and not yourself by mistake.
+---
+fn removeSql(id: Int, by: Int, first: String) -> Sql {
+	sql"""
+	DELETE FROM people
+	WHERE id = \(id) AND id <> \(by) AND address <> \(first)
+	"""
+}
+
+---
+Notes an invitation, unless 20 went in the last hour. So a stolen sign-in can't send
+email to the world.
+---
+fn inviteSql(now: Instant) -> Sql {
+	sql"""
+	INSERT INTO invitations (sentAt)
+	SELECT \(now.toEpochMillis())
+	WHERE (SELECT count(*) FROM invitations WHERE sentAt > \((now - 1.hour).toEpochMillis())) < 20
+	"""
+}
+
+fn forgetInvitesSql(now: Instant) -> Sql {
+	sql"DELETE FROM invitations WHERE sentAt <= \((now - 1.hour).toEpochMillis())"
+}
+
+---
+What the form that adds someone sends.
+---
+type NewPerson = {
+	name: String = "",
+	address: String = "",
+	admin: Bool = false,
+}
+
+---
+What is wrong with the form, if anything.
+---
+fn problemWith(p: NewPerson) -> Option[String] {
+	if p.name == "" || p.name.length() > 60 {
+		Some("Give a name of up to 60 characters.")
+	} else if p.address.length() > 254
+		|| !p.address.matchesRegex("^[^\\s\"<>(),:;@\\\\]+@[a-z0-9.-]+\\.[a-z]+$") {
+		Some("That isn't an email address.")
+	} else {
+		None
+	}
+}
+
+fn invitation(by: Who, p: NewPerson) -> EmailMessage {
+	let sender = if by.id == 0 { "Someone" } else { by.name }
+	EmailMessage {
+		from: "Bynk Faults <\(AlertFrom)>",
+		to: [p.address],
+		subject: "[\(siteLabel())] You can now sign in to Bynk Faults",
+		text: Some([
+			"\(sender) added you to Bynk Faults for \(siteLabel()), which shows the faults of its Workers.",
+			"",
+			"To sign in, open this and ask for a link to this address:",
+			SiteUrl,
+			"",
+			"If you don't know what this is, ignore it.",
+		].join("\n")),
+	}
+}
+
+---
+Why an email to one person was refused.
+---
+fn refusalTo(e: EmailError) -> String {
+	match e {
+		RecipientNotAllowed => "This account may not send to that address.",
+		other => refusal(other),
+	}
+}
+
+fn personRow(p: Person, who: Who, first: String) -> Html {
+	let role = if p.address == first {
+		"First administrator"
+	} else if runsPeople(p, first) { "Administrator" } else { "Member" }
+	let remove = if p.address == first {
+		html"<span class=\"soft\">Set by <code>ADMIN</code></span>"
+	} else if p.id == who.id {
+		html"<span class=\"soft\">You</span>"
+	} else {
+		html"<form method=\"post\" action=\"/people/\(p.id)/removed\"><button class=\"quiet\" aria-label=\"Remove \(p.name)\">Remove</button></form>"
+	}
+	html"<tr><td>\(p.name)</td><td>\(p.address)</td><td>\(role)</td><td>\(remove)</td></tr>"
+}
+
+---
+The people, and a form to add one. `problem` is why the last try failed, and `tried` is
+what it held.
+---
+fn peoplePage(who: Who, first: String, people: List[Person], problem: String, tried: NewPerson)
+	-> Html
+{
+	let said = if problem == "" {
+		Html.empty()
+	} else {
+		html"<p class=\"problem\" role=\"alert\">\(problem)</p>"
+	}
+	let tick = if tried.admin {
+		html"<input type=\"checkbox\" name=\"admin\" checked>"
+	} else {
+		html"<input type=\"checkbox\" name=\"admin\">"
+	}
+	signedInPage(
+		who,
+		"People",
+		html"""
+		\(backLink())
+		<h1>People</h1>
+		<div class="wide"><table>
+			<thead><tr><th>Name</th><th>Email</th><th>Role</th><th><span class="soft">Change</span></th></tr></thead>
+			<tbody>\(Html.join(people.map((p) => personRow(p, who, first))))</tbody>
+		</table></div>
+		<h2>Add someone</h2>
+		\(said)
+		<form method="post" action="/people">
+			<label for="name">Name</label>
+			<input id="name" name="name" autocomplete="off" maxlength="60" value="\(tried.name)" required>
+			<label for="address">Email</label>
+			<input id="address" name="address" type="email" autocomplete="off" maxlength="254" value="\(tried.address)" required>
+			<label class="tick">\(tick) Can add and remove people</label>
+			<button>Add</button>
+		</form>
+		<p class="soft after">They get an email that says where to sign in. Someone you remove is signed out at once.</p>
+		"""
+	)
+}
+
+---
+The page of people, or how to have them on a copy with no ADMIN.
+---
+fn showPeople(who: Who, first: String, problem: String, tried: NewPerson)
+	-> Effect[HttpResult[()]]
+	given Clock, Store
+{
+	if first == "" {
+		Page(
+			signedInPage(
+				who,
+				"People",
+				html"\(backLink())<h1>People</h1><p>Only the access key signs in to this copy. To add people, put your email address in <code>ADMIN</code>, in this copy's <code>settings</code>, and deploy it again.</p>"
+			)
+		)
+	} else {
+		let now <- Clock.now()
+		do settleFirst(first, now)
+		let rows <- Store.select[Person](peopleSql(first))
+		match rows {
+			Ok(people) => if problem == "" {
+				Page(peoplePage(who, first, people, "", tried))
+			} else {
+				PageError(UnprocessableEntity, peoplePage(who, first, people, problem, tried))
+			},
+			Err(_) => PageError(
+				ServerError,
+				problemPage(
+					who,
+					"The people did not load",
+					"The database did not answer. Try again in a minute."
+				)
+			),
+		}
+	}
+}
+
+---
+Adds someone and tells them. Someone who couldn't be emailed is still added, and the
+page says to tell them another way.
+---
+fn addPerson(who: Who, first: String, form: NewPerson)
+	-> Effect[HttpResult[()]]
+	given Clock, Letters, Logger, Store
+{
+	let p = NewPerson {
+		name: form.name.trim().replaceRegex("\\s+", " "),
+		address: tidy(form.address),
+		admin: form.admin,
+	}
+	match problemWith(p) {
+		_ if first == "" => showPeople(who, first, "", p),
+		Some(problem) => showPeople(who, first, problem, p),
+		None => {
+			let now <- Clock.now()
+			do settleFirst(first, now)
+			let _ <- Store.run(forgetInvitesSql(now))
+			let allowed <- Store.run(inviteSql(now))
+			match allowed {
+				Err(_) => showPeople(
+					who,
+					first,
+					"The database did not answer. Try again in a minute.",
+					p
+				),
+				Ok(a) => if a.changes == 0 {
+					showPeople(
+						who,
+						first,
+						"20 people were added in the last hour. Try again later.",
+						p
+					)
+				} else {
+					let added <- Store.run(addSql(p, now))
+					match added {
+						Err(_) => showPeople(
+							who,
+							first,
+							"The database did not answer. Try again in a minute.",
+							p
+						),
+						Ok(r) => if r.changes == 0 {
+							showPeople(
+								who,
+								first,
+								"\(p.address) is here already. To change their name or role, remove them first.",
+								p
+							)
+						} else {
+							let sent <- Letters.send(invitation(who, p))
+							match sent {
+								Ok(_) => SeeOther("/people"),
+								Err(e) => {
+									do Logger.error("an invitation could not be emailed")
+									showPeople(
+										who,
+										first,
+										"\(p.name) was added, and the email to them could not be sent. \(refusalTo(e)) Tell them to sign in at \(SiteUrl).",
+										NewPerson {}
+									)
+								},
+							}
+						},
+					}
+				},
+			}
+		},
+	}
+}
+
+fn removePerson(who: Who, first: String, id: Int) -> Effect[HttpResult[()]] given Store {
+	let gone <- Store.run(removeSql(id, who.id, first))
+	match gone {
+		Ok(_) => {
+			let _ <- Store.run(sql"DELETE FROM links WHERE person = \(id)")
+			SeeOther("/people")
+		},
+		Err(_) => PageError(
+			ServerError,
+			problemPage(
+				who,
+				"Not removed",
+				"The database did not answer, so they can still sign in. Try again in a minute."
+			)
+		),
+	}
+}
+
+service people from http {
+	security {
+		csp: computed,
+	}
+
+	on GET("/people") () -> Effect[HttpResult[()]] by o: Owner given Clock, Logger, Store {
+		asAdmin(firstAddress(), o.identity, (who) => showPeople(
+			who,
+			firstAddress(),
+			"",
+			NewPerson {}
+		))
+	}
+
+	@form
+	on POST("/people") (body: NewPerson)
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Clock, Letters, Logger, Store
+	{
+		asAdmin(firstAddress(), o.identity, (who) => addPerson(who, firstAddress(), body))
+	}
+
+	on POST("/people/:id/removed") (id: Int)
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Logger, Store
+	{
+		asAdmin(firstAddress(), o.identity, (who) => removePerson(who, firstAddress(), id))
+	}
+}
