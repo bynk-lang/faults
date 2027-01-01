@@ -55,6 +55,13 @@ fn keyWho() -> Who {
 	}
 }
 
+---
+The name a mark is kept under: `""` for the access key, as nobody's name can be.
+---
+fn markName(who: Who) -> String {
+	if who.id == 0 { "" } else { who.name }
+}
+
 fn runsPeople(p: Person, first: String) -> Bool {
 	p.role != "member" || p.address == first
 }

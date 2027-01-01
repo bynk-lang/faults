@@ -356,7 +356,7 @@ Who marked a fault, and when: nothing for one marked before this was kept.
 fn markedPart(f: Fault, now: Int) -> Html {
 	match f.markedBy {
 		Some(name) => {
-			let by = if name == keyWho().name { "with the access key" } else { "by \(name)" }
+			let by = if name == "" { "with the access key" } else { "by \(name)" }
 			let when = f.markedAt.getOrElse(0)
 			let back = if f.open == 1 { " Then it returned." } else { "" }
 			let what = if f.ignored == 1 { "Ignored" } else { "Marked as fixed" }

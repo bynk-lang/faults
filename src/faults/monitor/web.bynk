@@ -137,7 +137,7 @@ service web from http {
 		let now <- Clock.now()
 		asPerson(firstAddress(), o.identity, id, (who) => change(
 			who,
-			markFixedSql(id, who.name, now),
+			markFixedSql(id, markName(who), now),
 			"/"
 		))
 	}
@@ -150,7 +150,7 @@ service web from http {
 		let now <- Clock.now()
 		asPerson(firstAddress(), o.identity, id, (who) => change(
 			who,
-			markFixedNextSql(id, who.name, now),
+			markFixedNextSql(id, markName(who), now),
 			"/"
 		))
 	}
@@ -163,7 +163,7 @@ service web from http {
 		let now <- Clock.now()
 		asPerson(firstAddress(), o.identity, id, (who) => change(
 			who,
-			ignoreSql(id, who.name, now),
+			ignoreSql(id, markName(who), now),
 			"/"
 		))
 	}

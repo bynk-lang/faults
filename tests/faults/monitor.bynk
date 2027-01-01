@@ -584,6 +584,11 @@ suite faults.monitor {
 		let _ <- web.POST("/faults/:id/ignored", 1) by Owner("key")
 		let ignored <- web.GET("/faults/:id", 1) by Owner("key")
 		expect markup(ignored).contains("Ignored with the access key")
+		// Someone can't pass for the key by taking its name.
+		expect markName(Who { ...sams(), name: "Access key" }) != markName(keyWho())
+		let _ <- Store.run(ignoreSql(1, "Access key", Instant.fromEpochMillis(8000)))
+		let posed <- web.GET("/faults/:id", 1) by Owner("key")
+		expect markup(posed).contains("Ignored by Access key")
 		let _ <- web.POST("/faults/:id/open", 1) by Owner("key")
 		let open <- all()
 		expect open.map((f) => f.markedBy) == [None]
