@@ -2,7 +2,7 @@
 # its `.bynk` line. Runs in the same Cloudflare account as the Workers it watches.
 [project]
 name = "faults"
-version = "0.4.0"
+version = "0.5.0"
 
 [unstable]
 allow = ["bynk.tail", "bynk.Fetch.sendWith", "bynk.html.typed", "bynk.sql.typed", "bynk.crypto", "bynk.cloudflare.Email", "bynk.cloudflare.RateLimit"]

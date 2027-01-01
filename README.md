@@ -215,7 +215,7 @@ The key only reads. It can't sign in or change a fault, and each `--new-read-key
 one before. A copy without a key answers `404`, and a wrong key gets `401`. If Cloudflare
 Access is in front of your copy, the tool has to pass that too.
 
-A Bynk release after 1.5.1 also has an experimental `bynk faults`, which reads them in the
+Bynk 1.6.0 also has an experimental `bynk faults`, which reads them in the
 terminal. Say where your copy is in the project's `bynk.toml`, and put the read key in
 `BYNK_FAULTS_KEY`:
 

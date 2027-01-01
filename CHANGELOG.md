@@ -3,7 +3,7 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
-## Unreleased
+## 0.5.0 (1 January 2027)
 
 - A scheduled job that doesn't run when it is due is a fault, with one email or webhook for
   each time it goes silent. Jobs are learned from their runs and listed on the front page.
