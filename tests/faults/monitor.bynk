@@ -97,7 +97,7 @@ suite faults.monitor {
 	case "a refused email is shown on the page, and why" {
 		stub Alerts.send(_) returns Err(SenderNotVerified)
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/", Shown {}) by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(r).contains("Alert emails are not being sent.")
 		expect markup(r).contains("ALERT_FROM is not on a domain")
 	}
@@ -106,7 +106,7 @@ suite faults.monitor {
 		let now <- Clock.now()
 		let _ <- Store.run(troubleSql("email", "refused", now))
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/", Shown {}) by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("key")
 		expect !markup(r).contains("Alert emails are not being sent.")
 	}
 
@@ -197,7 +197,7 @@ suite faults.monitor {
 	case "a copy is called by its name, or by its address when it has none" {
 		expect labelOf("Shop staging", "https://faults.example.com") == "Shop staging"
 		expect labelOf("", "https://faults.example.com/") == "faults.example.com"
-		let r <- web.GET("/", Shown {}) by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(r).contains("faults.example.com")
 	}
 
@@ -239,11 +239,11 @@ suite faults.monitor {
 
 	case "the owner sees the fault at its .bynk line, escaped" {
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.GET("/", Shown {}) by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(r).contains("src/shop/api.bynk:6")
-		let one <- web.GET("/faults/:id", 1) by Owner("owner")
+		let one <- web.GET("/faults/:id", 1) by Owner("key")
 		expect markup(one).contains("GET /orders/:id")
-		let none <- web.GET("/faults/:id", 99) by Owner("owner")
+		let none <- web.GET("/faults/:id", 99) by Owner("key")
 		expect none is PageError(404, _)
 	}
 
@@ -353,7 +353,7 @@ suite faults.monitor {
 				1000
 			),
 		])
-		let r <- web.GET("/faults/:id", 1) by Owner("owner")
+		let r <- web.GET("/faults/:id", 1) by Owner("key")
 		expect markup(r).contains("1970-01-01 00:00:01 UTC")
 		expect markup(r).contains("0123456789abcdef0123456789abcdef")
 	}
@@ -445,7 +445,7 @@ suite faults.monitor {
 
 	case "the page shows the commit, and that a build had changes of its own" {
 		let _ <- collect.trace([{ ...run(6, 1000), commit: Some("0123456789abcdef-dirty") }])
-		let r <- web.GET("/faults/:id", 1) by Owner("owner")
+		let r <- web.GET("/faults/:id", 1) by Owner("key")
 		expect markup(r).contains("<code>0123456789abcdef</code>")
 		expect markup(r).contains("The build also had changes")
 	}
@@ -496,7 +496,7 @@ suite faults.monitor {
 	}
 
 	case "a Worker that sent a good run is listed, and no Worker says how to add one" {
-		let empty <- web.GET("/", Shown {}) by Owner("owner")
+		let empty <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(empty).contains("No Worker has been heard from yet.")
 		expect markup(empty).contains(
 			"tail_consumers = [&quot;foreign(\\&quot;bynk-faults\\&quot;)&quot;]"
@@ -510,17 +510,17 @@ suite faults.monitor {
 			},
 		])
 		advance Clock by 11.minutes
-		let one <- web.GET("/", Shown {}) by Owner("owner")
+		let one <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(one).contains(
 			"<code>shop-api</code></a> <span class=\"soft\">last heard from 11 min ago"
 		)
 	}
 
 	case "a test fault is stored and emailed, each time" {
-		let _ <- web.POST("/test") by Owner("owner")
+		let _ <- web.POST("/test") by Owner("key")
 		expect Alerts.send called once
 		advance Clock by 5.minutes
-		let r <- web.POST("/test") by Owner("owner")
+		let r <- web.POST("/test") by Owner("key")
 		expect r is SeeOther(_)
 		expect Alerts.send called 2 times
 		let faults <- all()
@@ -544,7 +544,7 @@ suite faults.monitor {
 
 	case "an ignored fault is counted, and never opens or emails" {
 		let _ <- collect.trace([run(6, 1000)])
-		let r <- web.POST("/faults/:id/ignored", 1) by Owner("owner")
+		let r <- web.POST("/faults/:id/ignored", 1) by Owner("key")
 		expect r is SeeOther("/")
 		advance Clock by 10.minutes
 		let _ <- collect.trace([run(7, 6000)])
@@ -552,14 +552,14 @@ suite faults.monitor {
 		expect faults.map((f) => f.open) == [0]
 		expect faults.map((f) => f.sightings) == [2]
 		expect Alerts.send called once
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(page).contains("Ignored (1)")
 	}
 
 	case "a fault opened again by hand is as it was, with no email" {
 		let _ <- collect.trace([run(6, 1000)])
-		let _ <- web.POST("/faults/:id/fixed", 1) by Owner("owner")
-		let r <- web.POST("/faults/:id/open", 1) by Owner("owner")
+		let _ <- web.POST("/faults/:id/fixed", 1) by Owner("key")
+		let r <- web.POST("/faults/:id/open", 1) by Owner("key")
 		expect r is SeeOther("/faults/1")
 		advance Clock by 10.minutes
 		let _ <- mailer.schedule("* * * * *")
@@ -612,9 +612,9 @@ suite faults.monitor {
 				scriptName: Some("shop-mail"),
 			},
 		])
-		let every <- web.GET("/", Shown {}) by Owner("owner")
+		let every <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(every).contains("2 open faults")
-		let one <- web.GET("/", Shown { worker: "shop-mail" }) by Owner("owner")
+		let one <- web.GET("/", Shown { worker: "shop-mail" }) by Owner("key")
 		expect markup(one).contains("1 open fault<")
 		expect !markup(one).contains("src/shop/api.bynk")
 	}
@@ -811,7 +811,7 @@ suite faults.monitor {
 		let held <- mailer.schedule("* * * * *")
 		expect held == Ok(())
 		expect Fetch.sendWith called once
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(page).contains("Webhooks are not being sent.")
 		expect markup(page).contains("answered 302")
 		expect !markup(page).contains("a-token")
@@ -830,7 +830,7 @@ suite faults.monitor {
 		let now <- Clock.now()
 		let _ <- Store.run(troubleSql("webhook", "refused", now))
 		let _ <- collect.trace([run(6, 1000)])
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect !markup(page).contains("Webhooks are not being sent.")
 	}
 
@@ -853,7 +853,7 @@ suite faults.monitor {
 		stub Fetch.sendWith(_, _) returns hookAnswer(200)
 		let _ <- collect.trace([run(6, 1000)])
 		expect Fetch.sendWith called 0 times
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(page).contains("WEBHOOK_URL is not an https:// address.")
 		expect hookOf("https://hooks.shop.test", None) is Err(_)
 		expect hookOf("https://hooks.shop.test", Some(Secret.of("whsec_c2hvcnQ="))) is Err(_)
@@ -885,7 +885,7 @@ suite faults.monitor {
 		}
 		stub Fetch.sendWith(_, _) returns Err(Timeout)
 		let _ <- collect.trace([run(6, 1000)])
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(page).contains("did not answer within 15 seconds")
 		let rows <- Store.select[Fault](unhookedSql())
 		expect rows.getOrElse([]).length() == 1
@@ -905,7 +905,7 @@ suite faults.monitor {
 		)
 		expect blocked is Ok(_)
 		let _ <- collect.trace([run(6, 1000)])
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect markup(page).contains("sent and not noted")
 		// A second sighting lifts the block.
 		let _ <- collect.trace([run(6, 2000)])
@@ -935,7 +935,7 @@ suite faults.monitor {
 			WEBHOOK_URL = " "
 		}
 		let _ <- collect.trace([run(6, 1000)])
-		let page <- web.GET("/", Shown {}) by Owner("owner")
+		let page <- web.GET("/", Shown {}) by Owner("key")
 		expect !markup(page).contains("Webhooks are not being sent.")
 	}
 
@@ -944,27 +944,55 @@ suite faults.monitor {
 		"6161616161616161616161616161616161616161616161616161616161616161"
 	}
 
-	case "no sign-in link is offered or sent unless it is switched on" {
+	const First: String = "sam@shop.test"
+
+	fn held() -> Effect[List[Person]] given Store {
+		let rows <- Store.select[Person](peopleSql(First))
+		rows.getOrElse([])
+	}
+
+	fn ask(address: String) -> LinkRequest {
+		LinkRequest { address: address }
+	}
+
+	fn mayEnter(first: String, holder: Holder) -> Effect[Option[Who]] given Store {
+		let who <- whoIs(first, holder)
+		who.getOrElse(None)
+	}
+
+	fn sams() -> Who {
+		Who {
+			id: 1,
+			name: "sam",
+			admin: true,
+		}
+	}
+
+	case "no one signs in by email without ADMIN" {
 		let page <- web.GET("/", Shown {}) by Visitor
 		expect !markup(page).contains("Email me a sign-in link")
-		let asked <- links.POST("/sign-in/email", LinkRequest {}) by Visitor
+		let asked <- links.POST("/sign-in/email", ask("you@example.com")) by Visitor
 		expect asked is NotFound
 		let opened <- links.GET("/sign-in/link", LinkToken { token: linkToken() }) by Visitor
 		expect opened is NotFound
 		let used <- links.POST("/sign-in/link", LinkToken { token: linkToken() }) by Visitor
 		expect used is NotFound
-		expect Alerts.send called 0 times
+		expect Letters.send called 0 times
+		let people <- people.GET("/people") by Owner("key")
+		expect markup(people).contains("put your email address in <code>ADMIN</code>")
+		// People who were added before it was emptied are out too.
+		let _ <- Store.run(keepFirstSql(First, Instant.fromEpochMillis(0)))
+		let left <- mayEnter("", "1")
+		expect left == None
 	}
 
-	case "an emailed link names the fault, and works once" {
+	case "a link goes to the first administrator, names the fault, and works once" {
 		stub Random.bytes(_) returns Bytes.fromUtf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-		expect signInPage(false, 7, true).toString().contains("Email me a sign-in link")
-		let asked <- askForLink(true, 7)
-		expect markup(asked).contains("Check your email")
-		expect !markup(asked).contains("you@example.com")
-		expect Alerts.send called once
-		expect Alerts.send called with message.to == ["you@example.com"]
-		expect Alerts.send called with message.text.getOrElse("").contains("https://faults.example.com/sign-in/link?token=\(linkToken())&fault=7")
+		expect signInPage("", 7, true).toString().contains("Email me a sign-in link")
+		do sendLink(First, LinkRequest { address: " Sam@Shop.test ", fault: 7 })
+		expect Letters.send called once
+		expect Letters.send called with message.to == [First]
+		expect Letters.send called with message.text.getOrElse("").contains("https://faults.example.com/sign-in/link?token=\(linkToken())&fault=7")
 		let link = LinkToken {
 			token: linkToken(),
 			fault: 7,
@@ -975,62 +1003,263 @@ suite faults.monitor {
 			CREATE TRIGGER down BEFORE UPDATE ON links WHEN NOT EXISTS (SELECT 1 FROM faults)
 			BEGIN SELECT RAISE(ABORT, 'down'); END
 		""")
-		let down <- followLink(true, link)
+		let down <- followLink(First, link)
 		expect down is PageError(503, _)
 		// A stored fault lifts that.
 		let _ <- Store.run(upsertSql(testSighting(Instant.fromEpochMillis(1000))))
-		let used <- followLink(true, link)
+		let used <- followLink(First, link)
 		expect used is SeeOther("/faults/7")
-		let twice <- followLink(true, link)
+		let twice <- followLink(First, link)
 		expect twice is PageError(403, _)
+		let who <- mayEnter(First, "1")
+		expect who == Some(sams())
+	}
+
+	case "asking for a link answers the same for an address nobody has" {
+		let known <- askForLink(First, ask(First))
+		let unknown <- askForLink(First, ask("stranger@shop.test"))
+		expect markup(known) == markup(unknown)
+		expect !markup(known).contains(First)
+		// Sent after the answer, and only to the address that is someone's.
+		expect Letters.send called once
+		expect Letters.send called with message.to == [First]
+	}
+
+	case "no email goes to an address that isn't someone's" {
+		do sendLink(First, ask("stranger@shop.test"))
+		do sendLink(First, ask(""))
+		do sendLink(First, ask("sam@shop.test, stranger@shop.test"))
+		expect Letters.send called 0 times
 	}
 
 	case "a sign-in link stops working after 15 minutes, and another one never worked" {
 		stub Random.bytes(_) returns Bytes.fromUtf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-		let _ <- askForLink(true, 0)
-		let wrong <- followLink(true, LinkToken { token: "a-guess" })
+		do sendLink(First, ask(First))
+		let wrong <- followLink(First, LinkToken { token: "a-guess" })
 		expect wrong is PageError(403, _)
-		let none <- followLink(true, LinkToken { token: "" })
+		let none <- followLink(First, LinkToken { token: "" })
 		expect none is PageError(403, _)
 		let kept <- Store.firstAs[KeptLink](sql"FROM links")
 		let digest = kept.getOrElse(None).map((k) => k.digest).getOrElse("")
 		expect digest != "" && digest != linkToken()
-		let stolen <- followLink(true, LinkToken { token: digest })
+		let stolen <- followLink(First, LinkToken { token: digest })
 		expect stolen is PageError(403, _)
 		advance Clock by 15.minutes
-		let late <- followLink(true, LinkToken { token: linkToken() })
+		let late <- followLink(First, LinkToken { token: linkToken() })
 		expect late is PageError(403, _)
 	}
 
-	case "links go at most once a minute, and five an hour" {
-		let _ <- askForLink(true, 0)
-		let soon <- askForLink(true, 0)
-		expect soon is PageError(503, _)
-		expect Alerts.send called once
-		advance Clock by 2.minutes
-		let _ <- askForLink(true, 0)
-		advance Clock by 2.minutes
-		let _ <- askForLink(true, 0)
-		advance Clock by 2.minutes
-		let _ <- askForLink(true, 0)
-		advance Clock by 2.minutes
-		let _ <- askForLink(true, 0)
-		advance Clock by 2.minutes
-		let sixth <- askForLink(true, 0)
-		expect sixth is PageError(503, _)
-		expect Alerts.send called 5 times
+	case "links go to one person at most once a minute, and five an hour" {
+		let _ <- addPerson(sams(), First, NewPerson { name: "Ali", address: "ali@shop.test" })
+		expect Letters.send called once
+		do sendLink(First, ask(First))
+		do sendLink(First, ask(First))
+		expect Letters.send called 2 times
+		// One person's limit isn't another's.
+		do sendLink(First, ask("ali@shop.test"))
+		expect Letters.send called 3 times
+		advance Clock by 1.minute
+		do sendLink(First, ask(First))
+		advance Clock by 1.minute
+		do sendLink(First, ask(First))
+		advance Clock by 1.minute
+		do sendLink(First, ask(First))
+		advance Clock by 1.minute
+		do sendLink(First, ask(First))
+		expect Letters.send called 7 times
+		advance Clock by 1.minute
+		do sendLink(First, ask(First))
+		expect Letters.send called 7 times
 		advance Clock by 1.hour
-		let later <- askForLink(true, 0)
-		expect later is Page(_)
+		do sendLink(First, ask(First))
+		expect Letters.send called 8 times
 	}
 
-	case "a link that could not be emailed says so, and to use the key" {
-		stub Alerts.send(_) returns Err(SenderNotVerified)
-		let r <- askForLink(true, 0)
-		expect r is PageError(503, _)
-		let again <- askForLink(true, 0)
-		expect again is PageError(503, _)
-		// Both tried: the first didn't count as the one a minute.
-		expect Alerts.send called 2 times
+	case "a link that could not be emailed is shown on the front page, without its address" {
+		stub Letters.send(_) returns Err(SendFailed("sam@shop.test bounced"))
+		do sendLink(First, ask(First))
+		let page <- web.GET("/", Shown {}) by Owner("key")
+		expect markup(page).contains("A sign-in link was not emailed.")
+		expect !markup(page).contains(First)
+		// It doesn't count towards the limits.
+		do sendLink(First, ask(First))
+		expect Letters.send called 2 times
+	}
+
+	case "a link that is emailed clears the trouble before it" {
+		let now <- Clock.now()
+		let _ <- Store.run(troubleSql("sign-in", "refused", now))
+		do sendLink(First, ask(First))
+		let page <- web.GET("/", Shown {}) by Owner("key")
+		expect !markup(page).contains("A sign-in link was not emailed.")
+	}
+
+	case "an administrator adds a member, who is told and can sign in, and then removes them" {
+		stub Random.bytes(_) returns Bytes.fromUtf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		let r <- addPerson(sams(), First, NewPerson {
+			name: " Ali  Khan ",
+			address: "Ali@Shop.test",
+		})
+		expect r is SeeOther("/people")
+		expect Letters.send called with message.to == ["ali@shop.test"]
+		expect Letters.send called with message.text.getOrElse("").contains("sam added you")
+		// An old invitation lets no one in.
+		expect Letters.send called with !message.text.getOrElse("").contains("token")
+		let both <- held()
+		expect both.map((p) => "\(p.name), \(p.role)") == ["sam, first", "Ali Khan, member"]
+		do sendLink(First, ask("ali@shop.test"))
+		let ali <- mayEnter(First, "2")
+		expect ali == Some(Who { id: 2, name: "Ali Khan", admin: false })
+		let gone <- removePerson(sams(), First, 2)
+		expect gone is SeeOther("/people")
+		let after <- mayEnter(First, "2")
+		expect after == None
+		// Nor does a link that was sent before.
+		let link <- followLink(First, LinkToken { token: linkToken() })
+		expect link is PageError(403, _)
+		// Added again, they have a new id, so the old cookie stays dead.
+		let _ <- addPerson(sams(), First, NewPerson {
+			name: "Ali",
+			address: "ali@shop.test",
+			admin: true,
+		})
+		let old <- mayEnter(First, "2")
+		expect old == None
+		let people <- held()
+		expect people.map((p) => "\(p.name), \(p.role)") == ["sam, first", "Ali, admin"]
+		expect !people.any((p) => p.id == 2)
+	}
+
+	case "only an administrator reaches what administrators do" {
+		let _ <- addPerson(sams(), First, NewPerson { name: "Ali", address: "ali@shop.test" })
+		let ali <- asAdmin(First, "2", (_) => Effect.pure(SeeOther("/done")))
+		expect ali is PageError(403, _)
+		let sam <- asAdmin(First, "1", (_) => Effect.pure(SeeOther("/done")))
+		expect sam is SeeOther("/done")
+		let key <- asAdmin(First, "key", (_) => Effect.pure(SeeOther("/done")))
+		expect key is SeeOther("/done")
+		let list <- showPeople(Who { id: 1, name: "sam", admin: true }, First, "", NewPerson {})
+		expect markup(list).contains("/people/2/removed")
+		expect !markup(list).contains("/people/1/removed")
+	}
+
+	case "without the database only the access key gets in" {
+		let _ <- Store.run(sql"DROP TABLE people")
+		let sam <- asPerson(First, "1", 0, (_) => Effect.pure(SeeOther("/done")))
+		expect sam is PageError(503, _)
+		let key <- asPerson(First, "key", 0, (_) => Effect.pure(SeeOther("/done")))
+		expect key is SeeOther("/done")
+	}
+
+	case "nobody removes the first administrator or themselves" {
+		let _ <- addPerson(sams(), First, NewPerson {
+			name: "Ali",
+			address: "ali@shop.test",
+			admin: true,
+		})
+		let ali = Who {
+			id: 2,
+			name: "Ali",
+			admin: true,
+		}
+		let _ <- removePerson(ali, First, 1)
+		let _ <- removePerson(ali, First, 2)
+		let both <- held()
+		expect both.length() == 2
+	}
+
+	case "changing ADMIN puts the one before out, and they can be added again" {
+		let _ <- Store.run(keepFirstSql(First, Instant.fromEpochMillis(0)))
+		let out <- mayEnter("new@shop.test", "1")
+		expect out == None
+		do sendLink("new@shop.test", ask(First))
+		expect Letters.send called 0 times
+		let r <- addPerson(keyWho(), "new@shop.test", NewPerson { name: "Sam", address: First })
+		expect r is SeeOther(_)
+		let back <- mayEnter("new@shop.test", "1")
+		expect back == None
+	}
+
+	case "a member who becomes ADMIN is an administrator" {
+		let _ <- addPerson(sams(), First, NewPerson { name: "Ali", address: "ali@shop.test" })
+		let ali <- mayEnter("ali@shop.test", "2")
+		expect ali.map((w) => w.admin) == Some(true)
+		// And is out with the next change, as anyone ADMIN named is.
+		do settleFirst("ali@shop.test", Instant.fromEpochMillis(0))
+		let named <- mayEnter("ali@shop.test", "2")
+		expect named.map((w) => w.name) == Some("Ali")
+		let out <- mayEnter(First, "2")
+		expect out == None
+	}
+
+	case "a person is refused without a name or an address, or when they are there already" {
+		let blank <- addPerson(sams(), First, NewPerson { name: " ", address: "ali@shop.test" })
+		expect blank is PageError(422, _)
+		let two <- addPerson(sams(), First, NewPerson {
+			name: "Ali",
+			address: "ali@shop.test, eve@shop.test",
+		})
+		expect two is PageError(422, _)
+		let hidden <- addPerson(sams(), First, NewPerson {
+			name: "Ali",
+			address: "Ali <ali@shop.test>",
+		})
+		expect hidden is PageError(422, _)
+		let again <- addPerson(sams(), First, NewPerson { name: "Sam", address: First })
+		expect again is PageError(422, _)
+		expect Letters.send called 0 times
+	}
+
+	case "someone whose invitation could not be sent is added, and the page says so" {
+		stub Letters.send(_) returns Err(DailyLimit)
+		let r <- addPerson(sams(), First, NewPerson { name: "Ali", address: "ali@shop.test" })
+		expect r is PageError(422, _)
+		let both <- held()
+		expect both.length() == 2
+	}
+
+	case "20 people are invited in an hour, and the next one later" {
+		// One who is there already sends no email, so it doesn't count.
+		let _ <- addPerson(sams(), First, NewPerson { name: "Sam", address: First })
+		do List.range(1, 21).forEach((n) => {
+			let _ <- addPerson(sams(), First, NewPerson {
+				name: "P\(n)",
+				address: "p\(n)@shop.test",
+			})
+		})
+		let next = NewPerson {
+			name: "Ali",
+			address: "ali@shop.test",
+		}
+		let _ <- addPerson(sams(), First, next)
+		expect Letters.send called 20 times
+		let refused <- held()
+		expect refused.length() == 21
+		advance Clock by 1.hour
+		let _ <- addPerson(sams(), First, next)
+		expect Letters.send called 21 times
+	}
+
+	case "a member gets no link to People, and a cookie nobody has gets the sign-in form" {
+		let member = Who {
+			id: 2,
+			name: "Ali",
+			admin: false,
+		}
+		let page = problemPage(member, "x", "y").toString()
+		expect page.contains("Ali") && !page.contains("href=\"/people\"")
+		expect problemPage(sams(), "x", "y").toString().contains("href=\"/people\"")
+		let _ <- collect.trace([run(6, 1000)])
+		let old <- web.GET("/", Shown {}) by Owner("owner")
+		expect old is PageError(403, _)
+		let fixed <- web.POST("/faults/:id/fixed", 1) by Owner("9")
+		expect fixed is PageError(403, _)
+		let faults <- all()
+		expect faults.map((f) => f.open) == [1]
+		let added <- people.POST("/people", NewPerson {
+			name: "Eve",
+			address: "eve@shop.test",
+		}) by Owner("9")
+		expect added is PageError(403, _)
 	}
 }

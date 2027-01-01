@@ -23,8 +23,10 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
   the text for a coding agent has it only when asked. Everything read from a
   fault is escaped where it is shown.
 - **Sign-in.** Every page and action but the sign-in forms needs the `Owner`
-  cookie. An emailed link is off unless `SIGN_IN_BY_EMAIL` is `yes`, goes only to
-  `ALERT_TO`, works once for 15 minutes, and is kept only as a digest. The access key is compared in constant time, has a minimum length
+  cookie, and looks up who holds it, so that someone who is removed is out at once. Only
+  an administrator adds or removes people. Emailed links are off without `ADMIN`, go only
+  to an address read from `people`, work once for 15 minutes, and are kept only as a
+  digest. Asking for one answers the same whether or not the address is someone's. The access key is compared in constant time, has a minimum length
   and a limit on attempts, and no key set lets no one in. No secret appears in
   code, tests, logs or the committed `bynk.toml`.
 - **The read-only API.** Every route needs `READ_KEY`, which never signs in or changes
@@ -62,7 +64,7 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
 ## Tests
 
 - A change of behaviour comes with tests in `tests/faults`, with `Clock`,
-  `Store` and `Alerts` stubbed or their local stand-ins used, and a change to
+  `Store`, `Alerts` and `Letters` stubbed or their local stand-ins used, and a change to
   `deploy.sh` with tests in `tests/deploy.sh`.
 - Look for missing failure cases: a fault with no stack, line or version, a
   database or an email that fails, a fault that returns, and a request with

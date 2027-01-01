@@ -5,7 +5,7 @@ consumes bynk { Clock, Fetch, Logger, Secret, Secrets }
 consumes bynk.crypto { Crypto, Digest }
 consumes bynk.cloudflare { RateLimit, Sql }
 
-// The site, for the one person or team that holds the access key.
+// The site. A cookie holds the id of someone in `people`, or `key` for the access key.
 type Holder = String where NonEmpty && MaxLength(16)
 
 actor Owner { auth = SignedCookie(secret = "SESSION_KEY", ttl = 7.days), identity = Holder }
@@ -61,33 +61,17 @@ service web from http {
 	on GET("/") (query: Shown)
 		-> Effect[HttpResult[()]]
 		by who: Owner | Visitor
-		given Clock, Store
+		given Clock, Logger, Store
 	{
 		match who {
-			Visitor => Page(signInPage(false, 0, emailSignIn())),
-			Owner(_) => {
-				let now <- Clock.now()
-				let rows <- Store.select[Fault](shownSql(query.worker))
-				let workers <- Store.select[Watched](watchedSql())
-				let troubles <- Store.select[Trouble](troublesSql(now))
-				match rows {
-					Ok(faults) => Page(listPage(
-						faults,
-						workers.getOrElse([]),
-						troubles.getOrElse([]),
-						query.worker,
-						now.toEpochMillis()
-					)),
-					Err(_) => PageError(
-						ServerError,
-						problemPage(
-							"The faults did not load",
-							"The database did not answer. Try again in a minute."
-						)
-					),
-				}
-			},
+			Visitor => Page(signInPage("", 0, firstAddress() != "")),
+			Owner(holder) => asPerson(firstAddress(), holder, 0, (w) => showList(w, query.worker)),
 		}
+	}
+
+	// For someone whose cookie can't be looked up, which is when the access key is needed.
+	on GET("/sign-in") () -> Effect[HttpResult[()]] by v: Visitor {
+		Page(signInPage("", 0, firstAddress() != ""))
 	}
 
 	@form
@@ -106,10 +90,17 @@ service web from http {
 		}
 		let known <- isKey("ACCESS_KEY", body.key, kept)
 		if known {
-			let cookie <- Owner.issue("owner")
+			let cookie <- Owner.issue("key")
 			SeeOther(if body.fault > 0 { "/faults/\(body.fault)" } else { "/" }).withCookie(cookie)
 		} else {
-			PageError(Forbidden, signInPage(true, body.fault, emailSignIn()))
+			PageError(
+				Forbidden,
+				signInPage(
+					"That isn't the access key. It is the ACCESS_KEY secret of this Worker.",
+					body.fault,
+					firstAddress() != ""
+				)
+			)
 		}
 	}
 
@@ -120,36 +111,11 @@ service web from http {
 	on GET("/faults/:id") (id: Int)
 		-> Effect[HttpResult[()]]
 		by who: Owner | Visitor
-		given Clock, Store
+		given Clock, Logger, Store
 	{
 		match who {
-			Visitor => Page(signInPage(false, id, emailSignIn())),
-			Owner(_) => {
-				let now <- Clock.now()
-				let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
-				match row {
-					Ok(Some(fault)) => {
-						let seen <- Store.select[Seen](
-							sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC"
-						)
-						Page(faultPage(fault, seen.getOrElse([]), now.toEpochMillis()))
-					},
-					Ok(None) => PageError(
-						NotFound,
-						problemPage(
-							"No such fault",
-							"Faults are forgotten 90 days after they were last seen."
-						)
-					),
-					Err(_) => PageError(
-						ServerError,
-						problemPage(
-							"The fault did not load",
-							"The database did not answer. Try again in a minute."
-						)
-					),
-				}
-			},
+			Visitor => Page(signInPage("", id, firstAddress() != "")),
+			Owner(holder) => asPerson(firstAddress(), holder, id, (w) => showFault(w, id)),
 		}
 	}
 
@@ -160,64 +126,137 @@ service web from http {
 		by o: Owner
 		given Clock, Crypto, Fetch, Logger, Secrets, Store, Alerts
 	{
-		let now <- Clock.now()
-		let _ <- Store.run(
-			sql"DELETE FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
-		)
-		// The new test can get the old one's id, and its sightings with it.
-		let _ <- Store.run(forgetSightingsSql())
-		do note(testSighting(now))
-		let _ <- post()
-		let _ <- callHook()
-		let row <- Store.firstAs[Fault](
-			sql"FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
-		)
-		match row {
-			Ok(Some(fault)) => SeeOther("/faults/\(fault.id)"),
-			_ => PageError(
-				ServerError,
-				problemPage("No test fault", "It could not be stored. Try again in a minute.")
-			),
-		}
+		asPerson(firstAddress(), o.identity, 0, (who) => sendTest(who))
 	}
 
 	on POST("/faults/:id/fixed") (id: Int)
 		-> Effect[HttpResult[()]]
 		by o: Owner
-		given Clock, Store
+		given Clock, Logger, Store
 	{
 		let now <- Clock.now()
-		change(markFixedSql(id, now), "/")
+		asPerson(firstAddress(), o.identity, id, (who) => change(who, markFixedSql(id, now), "/"))
 	}
 
 	on POST("/faults/:id/fixed-next") (id: Int)
 		-> Effect[HttpResult[()]]
 		by o: Owner
-		given Clock, Store
+		given Clock, Logger, Store
 	{
 		let now <- Clock.now()
-		change(markFixedNextSql(id, now), "/")
+		asPerson(firstAddress(), o.identity, id, (who) => change(
+			who,
+			markFixedNextSql(id, now),
+			"/"
+		))
 	}
 
-	on POST("/faults/:id/ignored") (id: Int) -> Effect[HttpResult[()]] by o: Owner given Store {
-		change(ignoreSql(id), "/")
+	on POST("/faults/:id/ignored") (id: Int)
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Logger, Store
+	{
+		asPerson(firstAddress(), o.identity, id, (who) => change(who, ignoreSql(id), "/"))
 	}
 
-	on POST("/faults/:id/open") (id: Int) -> Effect[HttpResult[()]] by o: Owner given Store {
-		change(reopenSql(id), "/faults/\(id)")
+	on POST("/faults/:id/open") (id: Int)
+		-> Effect[HttpResult[()]]
+		by o: Owner
+		given Logger, Store
+	{
+		asPerson(firstAddress(), o.identity, id, (who) => change(
+			who,
+			reopenSql(id),
+			"/faults/\(id)"
+		))
+	}
+}
+
+fn showList(who: Who, worker: String) -> Effect[HttpResult[()]] given Clock, Store {
+	let now <- Clock.now()
+	let rows <- Store.select[Fault](shownSql(worker))
+	let workers <- Store.select[Watched](watchedSql())
+	let troubles <- Store.select[Trouble](troublesSql(now))
+	match rows {
+		Ok(faults) => Page(listPage(
+			who,
+			faults,
+			workers.getOrElse([]),
+			troubles.getOrElse([]),
+			worker,
+			now.toEpochMillis()
+		)),
+		Err(_) => PageError(
+			ServerError,
+			problemPage(
+				who,
+				"The faults did not load",
+				"The database did not answer. Try again in a minute."
+			)
+		),
+	}
+}
+
+fn showFault(who: Who, id: Int) -> Effect[HttpResult[()]] given Clock, Store {
+	let now <- Clock.now()
+	let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
+	match row {
+		Ok(Some(fault)) => {
+			let seen <- Store.select[Seen](sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC")
+			Page(faultPage(who, fault, seen.getOrElse([]), now.toEpochMillis()))
+		},
+		Ok(None) => PageError(
+			NotFound,
+			problemPage(
+				who,
+				"No such fault",
+				"Faults are forgotten 90 days after they were last seen."
+			)
+		),
+		Err(_) => PageError(
+			ServerError,
+			problemPage(
+				who,
+				"The fault did not load",
+				"The database did not answer. Try again in a minute."
+			)
+		),
+	}
+}
+
+fn sendTest(who: Who)
+	-> Effect[HttpResult[()]]
+	given Clock, Crypto, Fetch, Logger, Secrets, Store, Alerts
+{
+	let now <- Clock.now()
+	let _ <- Store.run(sql"DELETE FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)")
+	// The new test can get the old one's id, and its sightings with it.
+	let _ <- Store.run(forgetSightingsSql())
+	do note(testSighting(now))
+	let _ <- post()
+	let _ <- callHook()
+	let row <- Store.firstAs[Fault](
+		sql"FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)"
+	)
+	match row {
+		Ok(Some(fault)) => SeeOther("/faults/\(fault.id)"),
+		_ => PageError(
+			ServerError,
+			problemPage(who, "No test fault", "It could not be stored. Try again in a minute.")
+		),
 	}
 }
 
 ---
 Runs one change to a fault, then goes to `next`.
 ---
-fn change(statement: Sql, next: String) -> Effect[HttpResult[()]] given Store {
+fn change(who: Who, statement: Sql, next: String) -> Effect[HttpResult[()]] given Store {
 	let done <- Store.run(statement)
 	match done {
 		Ok(_) => SeeOther(next),
 		Err(_) => PageError(
 			ServerError,
-			problemPage("Not changed", "The database did not answer. Try again in a minute.")
+			problemPage(who, "Not changed", "The database did not answer. Try again in a minute.")
 		),
 	}
 }

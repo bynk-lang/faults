@@ -24,9 +24,9 @@ name = "bynk-faults"
 [env.default.vars]
 # Who gets the emails.
 ALERT_TO = "you@example.com"
-# "yes" adds "Email me a sign-in link" to the sign-in page. The link goes to ALERT_TO, so
-# anyone who reads that inbox can sign in. Empty leaves the access key as the only way.
-SIGN_IN_BY_EMAIL = ""
+# The email address of the first administrator, who signs in with an emailed link and adds
+# other people. Empty leaves the access key as the only way to sign in.
+ADMIN = ""
 # Who they come from: an address on a domain with Email Sending enabled.
 ALERT_FROM = "faults@example.com"
 # Where this Worker is served, for the links in the emails.

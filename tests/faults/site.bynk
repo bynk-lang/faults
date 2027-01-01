@@ -9,6 +9,18 @@ suite faults.monitor as system {
 		expect r is SeeOther(_)
 	}
 
+	case "people are only for someone signed in, and not from another site" {
+		let r <- people.GET("/people") by Nobody
+		expect r is Rejected(Unauthorized)
+		let add <- people.POST("/people", NewPerson {
+			name: "Eve",
+			address: "eve@shop.test",
+		}) by Nobody
+		expect add is Rejected(Unauthorized)
+		let remove <- people.POST("/people/:id/removed", 1) by Forged
+		expect remove is Rejected(Unauthorized)
+	}
+
 	case "marking a fault fixed needs a sign-in" {
 		let r <- web.POST("/faults/:id/fixed", 1) by Nobody
 		expect r is Rejected(Unauthorized)
@@ -17,7 +29,7 @@ suite faults.monitor as system {
 	}
 
 	case "a signed-in owner sees the list" {
-		let r <- web.GET("/", Shown {}) by Owner("owner")
+		let r <- web.GET("/", Shown {}) by Owner("key")
 		expect r is Raw(_, _)
 	}
 
