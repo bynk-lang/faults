@@ -1372,6 +1372,83 @@ suite faults.monitor {
 		expect faults.map((f) => [f.open, f.ignored]) == [[0, 1]]
 	}
 
+	fn lateOnes(at: Instant) -> Effect[List[Late]] given Store {
+		let rows <- Store.select[Late](lateSql(at))
+		rows.getOrElse([])
+	}
+
+	case "two checks at once count one silence once" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		// Both have read the late job before either notes it.
+		let seen <- lateOnes(hoursOn(25))
+		expect seen.length() == 1
+		do seen.concat(seen).forEach((l) => noteMissed(l, hoursOn(25)))
+		let faults <- all()
+		expect faults.map((f) => f.sightings) == [1]
+	}
+
+	case "a missed job whose fault can't be stored is tried again" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- Store.run(
+			sql"CREATE TRIGGER full BEFORE INSERT ON faults BEGIN SELECT RAISE(ABORT, 'full'); END"
+		)
+		let _ <- checkJobs(hoursOn(25))
+		let _ <- Store.run(sql"DROP TRIGGER IF EXISTS full")
+		let still <- lateOnes(hoursOn(25))
+		expect still.length() == 1
+		let _ <- checkJobs(hoursOn(26))
+		let faults <- all()
+		expect faults.map((f) => f.kind) == ["Job didn't run"]
+	}
+
+	case "without its table, a check says so and finds nothing" {
+		let _ <- Store.run(sql"DROP TABLE jobs")
+		let late <- checkJobs(hoursOn(25))
+		expect !late
+		let now <- Clock.now()
+		let troubles <- Store.select[Trouble](troublesSql(now))
+		expect troubles.getOrElse([]).any((t) => t.detail.contains("could not be checked"))
+	}
+
+	case "a run that can't be noted leaves the job's fault open" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		let _ <- Store.run(sql"DROP TABLE jobs")
+		do hearJobs([ranAt(Six + 172800000, "v-1")], hoursOn(48))
+		let faults <- all()
+		expect faults.map((f) => f.open) == [1]
+	}
+
+	case "a report that arrives twice doesn't close the fault of the silence after it" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(25))
+		let faults <- all()
+		expect faults.map((f) => f.open) == [1]
+	}
+
+	case "a silent job leaves the list once its fault is fixed, and is back when it runs" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		let silent <- Store.select[Job](jobsSql())
+		expect silent.getOrElse([]).map((j) => j.missed) == [1]
+		let _ <- web.POST("/faults/:id/fixed", 1) by Owner("key")
+		let gone <- Store.select[Job](jobsSql())
+		expect gone.getOrElse([]).isEmpty()
+		do hearJobs([ranAt(Six + 172800000, "v-1")], hoursOn(48))
+		let back <- Store.select[Job](jobsSql())
+		expect back.getOrElse([]).map((j) => j.missed) == [0]
+	}
+
+	case "an exception named like a missed job keeps its message out of the email" {
+		do hearJobs([ranAt(Six, "v-1")], hoursOn(0))
+		let _ <- checkJobs(hoursOn(25))
+		let faults <- all()
+		expect faults.all((f) => isMissed(f))
+		expect !faults.any((f) => isMissed(Fault { ...f, handler: "cron `0 6 * * *` (tidy)" }))
+		expect !faults.any((f) => isMissed(Fault { ...f, context: "shop" }))
+	}
+
 	case "an old report that arrives late changes nothing" {
 		do hearJobs([ranAt(Six + 86400000, "v-1"), ranAt(Six, "v-1")], hoursOn(24))
 		let early <- checkJobs(hoursOn(25))

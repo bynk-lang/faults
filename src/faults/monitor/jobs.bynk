@@ -47,13 +47,26 @@ type Ran = {
 	version: Option[String],
 }
 
+---
+The jobs to list. A silent one goes once its fault is marked as fixed or ignored, and is back
+when it runs.
+---
 fn jobsSql() -> Sql {
-	sql"FROM jobs ORDER BY worker, cron LIMIT 200"
+	sql"""
+	FROM jobs
+	WHERE missed = 0 OR EXISTS (
+		SELECT 1 FROM faults
+		WHERE faults.worker = jobs.worker AND faults.context = ''
+			AND faults.handler = 'cron `' || jobs.cron || '`'
+			AND faults.kind = \(JobMissed) AND faults.open = 1
+	)
+	ORDER BY worker, cron LIMIT 200
+	"""
 }
 
 ---
-Notes a run, and when the next is due. A report that arrives after a later run's changes
-nothing.
+Notes a run, and when the next is due. A report that arrives after a later run's, or twice,
+changes nothing.
 ---
 fn ranSql(r: Ran) -> Sql {
 	sql"""
@@ -65,7 +78,7 @@ fn ranSql(r: Ran) -> Sql {
 		due = excluded.due,
 		version = excluded.version,
 		missed = 0
-	WHERE excluded.ranAt >= jobs.ranAt
+	WHERE excluded.ranAt > jobs.ranAt
 	"""
 }
 
@@ -93,12 +106,23 @@ fn lateSql(now: Instant) -> Sql {
 }
 
 ---
-Notes that a job's silence has its fault, unless it has run since.
+Takes the right to store the fault of a job's silence. Only one of several checks changes the
+row, and none does when the job has run since.
 ---
 fn missedSql(l: Late) -> Sql {
 	sql"""
 	UPDATE jobs SET missed = 1
 	WHERE worker = \(l.worker) AND cron = \(l.cron) AND due = \(l.due) AND missed = 0
+	"""
+}
+
+---
+Gives that right back, for the next check to try again.
+---
+fn unmissedSql(l: Late) -> Sql {
+	sql"""
+	UPDATE jobs SET missed = 0
+	WHERE worker = \(l.worker) AND cron = \(l.cron) AND due = \(l.due) AND missed = 1
 	"""
 }
 
@@ -176,17 +200,30 @@ fn checkJobs(now: Instant) -> Effect[Bool] given Clock, Logger, Store {
 			false
 		},
 		Ok(jobs) => {
-			// The fault goes first: if it can't be stored, the next check tries again.
-			do jobs.forEach((l) => {
-				let stored <- store(missedRun(l, now))
-				if stored {
-					let _ <- Store.run(missedSql(l))
-				} else {
-					Effect.pure(())
-				}
-			})
+			do jobs.forEach((l) => noteMissed(l, now))
 			!jobs.isEmpty()
 		},
+	}
+}
+
+---
+Stores the fault of one silence. If that fails, the next check tries again.
+---
+fn noteMissed(l: Late, now: Instant) -> Effect[()] given Clock, Logger, Store {
+	let claimed <- Store.run(missedSql(l))
+	let mine = match claimed {
+		Ok(r) => r.changes > 0,
+		Err(_) => false,
+	}
+	if mine {
+		let stored <- store(missedRun(l, now))
+		if stored {
+			Effect.pure(())
+		} else {
+			let _ <- Store.run(unmissedSql(l))
+		}
+	} else {
+		Effect.pure(())
 	}
 }
 
@@ -210,8 +247,9 @@ fn missedRun(l: Late, now: Instant) -> Sighting {
 
 ---
 Whether a fault is a job that didn't run. Its message is Bynk Faults' own, so an email can
-hold it.
+hold it. An exception's own name can be the same, but its handler names the service too.
 ---
 fn isMissed(f: Fault) -> Bool {
-	f.kind == JobMissed && f.stack == ""
+	let ours = f.context == "" && f.file == "" && f.stack == ""
+	f.kind == JobMissed && ours && f.handler.startsWith("cron `") && f.handler.endsWith("`")
 }

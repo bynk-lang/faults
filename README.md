@@ -120,7 +120,8 @@ A job that hasn't reported 20 minutes after it was due is a fault, "Job didn't r
 one alert, however long it stays silent. When it runs again, its fault is marked as fixed.
 
 - A job that has never run isn't noticed, because there is nothing to learn it from.
-- If you remove a job or change its schedule, the old one is a fault once. Mark it as fixed.
+- If you remove a job or change its schedule, the old one is a fault once. Mark it as fixed,
+  and it leaves the list.
 - A job that runs every few minutes can skip a run or two without a fault.
 
 ## Emails
