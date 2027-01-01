@@ -177,7 +177,7 @@ fn askForLink(first: String, request: LinkRequest)
 				html"""
 				<h1>Check your email</h1>
 				<p>If that address can sign in here, a link is on its way to it. It works once, in the next 15 minutes.</p>
-				<p class="soft">Nothing after a few minutes? At most one link goes each minute, and five each hour. An administrator can check your address, and the access key always works.</p>
+				<p class="soft">Nothing after a few minutes? At most one link goes each minute, and five each hour. An administrator can check your address. The access key works too, if you have it.</p>
 				<p><a href="/sign-in">Back to signing in</a></p>
 				"""
 			)

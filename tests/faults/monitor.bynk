@@ -1020,6 +1020,9 @@ suite faults.monitor {
 		let unknown <- askForLink(First, ask("stranger@shop.test"))
 		expect markup(known) == markup(unknown)
 		expect !markup(known).contains(First)
+		// Sent after the answer, and only to the address that is someone's.
+		expect Letters.send called once
+		expect Letters.send called with message.to == [First]
 	}
 
 	case "no email goes to an address that isn't someone's" {
@@ -1181,6 +1184,12 @@ suite faults.monitor {
 		let _ <- addPerson(sams(), First, NewPerson { name: "Ali", address: "ali@shop.test" })
 		let ali <- mayEnter("ali@shop.test", "2")
 		expect ali.map((w) => w.admin) == Some(true)
+		// And is out with the next change, as anyone ADMIN named is.
+		do settleFirst("ali@shop.test", Instant.fromEpochMillis(0))
+		let named <- mayEnter("ali@shop.test", "2")
+		expect named.map((w) => w.name) == Some("Ali")
+		let out <- mayEnter(First, "2")
+		expect out == None
 	}
 
 	case "a person is refused without a name or an address, or when they are there already" {
@@ -1210,6 +1219,8 @@ suite faults.monitor {
 	}
 
 	case "20 people are invited in an hour, and the next one later" {
+		// One who is there already sends no email, so it doesn't count.
+		let _ <- addPerson(sams(), First, NewPerson { name: "Sam", address: First })
 		do List.range(1, 21).forEach((n) => {
 			let _ <- addPerson(sams(), First, NewPerson {
 				name: "P\(n)",
@@ -1222,6 +1233,8 @@ suite faults.monitor {
 		}
 		let _ <- addPerson(sams(), First, next)
 		expect Letters.send called 20 times
+		let refused <- held()
+		expect refused.length() == 21
 		advance Clock by 1.hour
 		let _ <- addPerson(sams(), First, next)
 		expect Letters.send called 21 times

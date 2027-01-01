@@ -86,11 +86,14 @@ same way, as themselves. A link works once, within 15 minutes, on any device.
 - Someone you add gets an email that says where to sign in. It holds no link that signs
   them in.
 - Someone you remove is signed out at once. The person `ADMIN` names can't be removed
-  there: change `ADMIN` and deploy, and whoever it named before is out.
+  there: change `ADMIN` and deploy, and whoever it named before is out, also if someone had
+  added them. Look at **People** after to see who is left.
 - Whoever can read a person's inbox can sign in as them, so add people by their own
   addresses, not by shared ones.
 - The sign-in page doesn't say whether an address belongs to someone. If a link doesn't
-  come, an administrator sees on the front page whether the email was refused.
+  come, an administrator sees on the front page whether the email was refused. At most one
+  goes to a person each minute and five each hour, which a stranger who knows an address
+  could use up. The access key still works then.
 
 With `ADMIN` empty, only the access key signs in. Up to 0.3.0 there was `SIGN_IN_BY_EMAIL`
 instead: `deploy.sh` says what to write in its place, and changes nothing until you have.

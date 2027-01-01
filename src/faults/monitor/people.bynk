@@ -160,14 +160,14 @@ fn forgetFirstSql(first: String) -> Sql {
 }
 
 ---
-Keeps the person ADMIN names, under the first part of their address, unless they are
-there already.
+Keeps the person ADMIN names, under the first part of their address. Someone who was added
+before keeps their name and sign-in, and now stays only while ADMIN names them.
 ---
 fn keepFirstSql(first: String, now: Instant) -> Sql {
 	sql"""
 	INSERT INTO people (address, name, role, addedAt)
 	VALUES (\(first), \(first.split("@").first().getOrElse(first)), 'first', \(now.toEpochMillis()))
-	ON CONFLICT (address) DO NOTHING
+	ON CONFLICT (address) DO UPDATE SET role = 'first'
 	"""
 }
 
@@ -402,6 +402,10 @@ fn addPerson(who: Who, first: String, form: NewPerson)
 							p
 						),
 						Ok(r) => if r.changes == 0 {
+							// No email goes, so it doesn't count towards the limit.
+							let _ <- Store.run(
+								sql"DELETE FROM invitations WHERE id = (SELECT max(id) FROM invitations)"
+							)
 							showPeople(
 								who,
 								first,
