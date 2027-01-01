@@ -3,7 +3,7 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
-## Unreleased
+## 0.3.0 (1 January 2027)
 
 - Webhooks: each new or returned fault can also go to an address of yours, signed as
   Standard Webhooks describes. Turn them on with `./deploy.sh <folder> --new-webhook`.
