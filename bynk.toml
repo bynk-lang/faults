@@ -5,7 +5,7 @@ name = "faults"
 version = "0.2.0"
 
 [unstable]
-allow = ["bynk.tail", "bynk.html.typed", "bynk.sql.typed", "bynk.crypto", "bynk.cloudflare.Email", "bynk.cloudflare.RateLimit"]
+allow = ["bynk.tail", "bynk.Fetch.sendWith", "bynk.html.typed", "bynk.sql.typed", "bynk.crypto", "bynk.cloudflare.Email", "bynk.cloudflare.RateLimit"]
 
 [build]
 target = "workers"

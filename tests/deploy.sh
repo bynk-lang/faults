@@ -9,7 +9,7 @@ mkdir "$tmp/bin"
 cat > "$tmp/bin/bynk" <<'SH'
 #!/usr/bin/env bash
 if [ "$1" = --version ]; then echo "bynk ${FAKE_VERSION:-9.0.0}"; exit; fi
-{ echo "args: $*"; echo "key: ${ACCESS_KEY:-none}"; echo "account: $CLOUDFLARE_ACCOUNT_ID"; cat bynk.toml; } > "$FAKE_LOG"
+{ echo "args: $*"; echo "key: ${ACCESS_KEY:-none}"; echo "webhook: ${WEBHOOK_URL:-none}"; echo "account: $CLOUDFLARE_ACCOUNT_ID"; cat bynk.toml; } > "$FAKE_LOG"
 case " $* " in *" --dry-run "*) exit ;; esac
 echo "id" >> bynk.deploy.lock
 [ "${FAKE_EXIT:-0}" = 0 ] || exit "$FAKE_EXIT"
@@ -108,6 +108,28 @@ read_key=$(sed -n '/put READ_KEY/{n;p;}' "$FAKE_LOG")
 [ "${#read_key}" = 64 ] || fail "the read key is ${#read_key} characters"
 says "$read_key"
 if grep -q "ACCESS_KEY" "$FAKE_LOG"; then fail "a new read key replaced the access key"; fi
+
+rm -f "$FAKE_LOG"
+if deployed --new-webhook < /dev/null; then fail "a webhook with no address was accepted"; fi
+if WEBHOOK_URL="http://hooks.shop.test/a-token" deployed --new-webhook; then fail "a webhook without https was accepted"; fi
+if grep -q "a-token" "$tmp/out"; then fail "a refused webhook's address was shown"; fi
+if deployed --new-webhook --no-webhook; then fail "a webhook both on and off was accepted"; fi
+[ ! -f "$FAKE_LOG" ] || fail "a refused webhook reached bynk"
+export WEBHOOK_URL="https://hooks.shop.test/a-token"
+run "$copy" --dry-run --new-webhook || fail "a dry run with a new webhook"
+if grep -q "WEBHOOK_KEY" "$FAKE_LOG"; then fail "a dry run stored a webhook"; fi
+deployed --new-webhook || fail "a new webhook"
+passed "webhook: none"
+passed "npx: --yes wrangler secret put WEBHOOK_URL --name bynk-faults"
+[ "$(sed -n '/put WEBHOOK_URL/{n;p;}' "$FAKE_LOG")" = "$WEBHOOK_URL" ] || fail "the webhook's address was changed"
+webhook_key=$(sed -n '/put WEBHOOK_KEY/{n;p;}' "$FAKE_LOG")
+[[ "$webhook_key" =~ ^whsec_[A-Za-z0-9+/]{43}=$ ]] || fail "the webhook's key is not 32 bytes in base64"
+says "$webhook_key"
+if grep -q "a-token" "$tmp/out"; then fail "a webhook's address was shown"; fi
+unset WEBHOOK_URL
+deployed --no-webhook || fail "turning webhooks off"
+passed "npx: --yes wrangler secret delete WEBHOOK_URL --name bynk-faults"
+passed "npx: --yes wrangler secret delete WEBHOOK_KEY --name bynk-faults"
 
 change SITE_URL "SITE_URL = https://bynk-faults.shop.workers.dev"
 deployed || fail "a workers.dev address"

@@ -29,13 +29,17 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
 - **The read-only API.** Every route needs `READ_KEY`, which never signs in or changes
   anything, and is off without one. It gives a message only when asked. Tools depend on
   `/api/v1`: a field may be added there, never renamed or removed.
+- **Webhooks.** They leave the message out, and are off without `WEBHOOK_URL`. That address
+  can hold a token, so no page, log line or error shows it. A failed one is tried again and
+  shown on the front page, and its `webhook-id` stays the same. A field may be added to the
+  body, never renamed or removed.
 - **Grouping.** Two faults are one when they share a Worker, context, handler,
   error type, file and function. The line and the message don't count. A
   change to this splits or merges the faults people already have, so it needs
   a reason and says what happens to them.
-- **Opening, fixing and ignoring.** An ignored fault never opens or emails. One
+- **Opening, fixing and ignoring.** An ignored fault never opens or sends an alert. One
   that is fixed in the next version isn't opened by the version it was last
-  seen in. Two sightings at once must not lose a count or send two emails.
+  seen in. Two sightings at once must not lose a count or send two emails or webhooks.
 - **Busy Workers.** The collector is handed every run of every watched Worker.
   Flag a database write for each run that isn't a fault, and a query or a
   table that grows without a limit.

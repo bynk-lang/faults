@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Deploys one copy of Bynk Faults, with settings kept outside this checkout.
 #
-#   ./deploy.sh <folder> [--new-key] [--new-read-key] [options for `bynk deploy`]
+#   ./deploy.sh <folder> [--new-key] [--new-read-key] [--new-webhook | --no-webhook]
+#               [options for `bynk deploy`]
 #
 # <folder> holds the copy's `settings` and the `bynk.deploy.lock` of what it has on
 # Cloudflare. The first run makes the folder and stops for you to fill in `settings`.
 # Run it again after `git pull` to update the copy. `--dry-run` shows what a deploy
 # would do. `--new-key` replaces the access key. `--new-read-key` turns the read-only API
-# on, or replaces its key.
+# on, or replaces its key. `--new-webhook` asks for an address to send new faults to, or
+# takes it from WEBHOOK_URL, and makes the key that signs them. `--no-webhook` stops them.
 #
 # Works with the bash 3.2 and the tools that macOS has.
 set -euo pipefail
@@ -22,16 +24,26 @@ folder=$1
 shift
 new_key=false
 new_read_key=false
+new_webhook=false
+no_webhook=false
 dry_run=false
 options=()
 for option in "$@"; do
   case "$option" in
     --new-key) new_key=true ;;
     --new-read-key) new_read_key=true ;;
+    --new-webhook) new_webhook=true ;;
+    --no-webhook) no_webhook=true ;;
     --dry-run | --plan) dry_run=true; options+=("$option") ;;
     *) options+=("$option") ;;
   esac
 done
+if [ "$new_webhook" = true ] && [ "$no_webhook" = true ]; then
+  fail "--new-webhook and --no-webhook can't go together"
+fi
+# Bynk would take a secret that the Worker reads from the environment, asked to or not.
+webhook_url=${WEBHOOK_URL:-}
+unset WEBHOOK_URL WEBHOOK_KEY READ_KEY
 
 settings="$folder/settings"
 if [ ! -f "$settings" ]; then
@@ -158,12 +170,25 @@ show_key() {
 }
 new_access_key() { od -An -N32 -tx1 /dev/urandom | tr -d ' \n'; }
 
+# Asked for now, so that a wrong address stops this before anything is deployed.
+if [ "$new_webhook" = true ] && [ "$dry_run" = false ]; then
+  if [ -z "$webhook_url" ] && [ -t 0 ]; then
+    read -rp "The address to send new faults to (https://…): " webhook_url
+  fi
+  # Not repeated in the message: an address can hold a token.
+  [[ "$webhook_url" =~ ^https://[^[:space:]]+$ ]] \
+    || fail "--new-webhook needs an https:// address, typed in or in WEBHOOK_URL"
+fi
+
 cd "$work"
 # Refused by Bynk too, but only after an access key was shown that nothing would use.
 case " ${options[*]-} " in
   *" --yes "* | *" -y "*) ;;
   *) [ -t 0 ] || [ "$dry_run" = true ] || fail "add --yes to deploy where nobody can answer Bynk's question" ;;
 esac
+if [ -t 0 ] && [ "$dry_run" = false ]; then
+  echo "If Bynk asks for READ_KEY, WEBHOOK_URL or WEBHOOK_KEY, press Enter: they have options of their own."
+fi
 if [ "$first" = true ] && [ "$dry_run" = false ]; then
   # Shown before the deploy, so that one that stops halfway can't lose it. If it stops
   # before the key is stored, the next run makes another.
@@ -195,4 +220,21 @@ if [ "$new_read_key" = true ] && [ "$dry_run" = false ]; then
   echo
   echo "  $key"
   echo
+fi
+if [ "$new_webhook" = true ] && [ "$dry_run" = false ]; then
+  key="whsec_$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
+  # The address goes last, because webhooks are on once it is there.
+  printf '%s' "$key" | npx --yes wrangler secret put WEBHOOK_KEY --name bynk-faults
+  printf '%s' "$webhook_url" | npx --yes wrangler secret put WEBHOOK_URL --name bynk-faults
+  echo
+  echo "The webhooks' signing key, for the receiver. Save it, because it can't be read back:"
+  echo
+  echo "  $key"
+  echo
+fi
+if [ "$no_webhook" = true ] && [ "$dry_run" = false ]; then
+  # With nothing to read an answer from, Wrangler deletes without asking.
+  npx --yes wrangler secret delete WEBHOOK_URL --name bynk-faults < /dev/null
+  npx --yes wrangler secret delete WEBHOOK_KEY --name bynk-faults < /dev/null
+  echo "Webhooks are off."
 fi

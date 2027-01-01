@@ -32,6 +32,7 @@ type Fault = {
 	ignored: Int,
 	fixedVersion: Option[String],
 	builtFrom: Option[String],
+	opened: Option[Int],
 }
 
 ---
@@ -42,10 +43,12 @@ happened before it was marked, or when it comes from the version still without t
 fn upsertSql(s: Sighting) -> Sql {
 	sql"""
 	INSERT INTO faults (worker, context, handler, kind, file, fn, line, message, stack, version, trace,
-		sightings, firstSeen, lastSeen, fixedAt, open, told, firstVersion, builtFrom)
+		sightings, firstSeen, lastSeen, fixedAt, open, told, firstVersion, builtFrom,
+		opened, hooked)
 	VALUES (\(s.worker), \(s.context), \(s.handler), \(s.kind), \(s.file), \(s.fn), \(s.line),
 		\(s.message), \(s.stack), \(s.version), \(s.trace), 1, \(s.at.toEpochMillis()), \(s.at.toEpochMillis()),
-		NULL, 1, 0, \(s.version), \(s.commit))
+		NULL, 1, 0, \(s.version), \(s.commit),
+		\(s.at.toEpochMillis()), 0)
 	ON CONFLICT (worker, context, handler, kind, file, fn) DO UPDATE SET
 		line = excluded.line,
 		message = excluded.message,
@@ -59,6 +62,12 @@ fn upsertSql(s: Sighting) -> Sql {
 		told = CASE WHEN open = 0 AND ignored = 0 AND excluded.lastSeen > fixedAt
 			AND (fixedVersion IS NULL OR excluded.version IS NULL OR excluded.version <> fixedVersion)
 			THEN 0 ELSE told END,
+		hooked = CASE WHEN open = 0 AND ignored = 0 AND excluded.lastSeen > fixedAt
+			AND (fixedVersion IS NULL OR excluded.version IS NULL OR excluded.version <> fixedVersion)
+			THEN 0 ELSE hooked END,
+		opened = CASE WHEN open = 0 AND ignored = 0 AND excluded.lastSeen > fixedAt
+			AND (fixedVersion IS NULL OR excluded.version IS NULL OR excluded.version <> fixedVersion)
+			THEN excluded.lastSeen ELSE opened END,
 		open = CASE WHEN open = 0 AND ignored = 0 AND excluded.lastSeen > fixedAt
 			AND (fixedVersion IS NULL OR excluded.version IS NULL OR excluded.version <> fixedVersion)
 			THEN 1 ELSE open END
@@ -157,6 +166,45 @@ fn claimPostSql(now: Instant) -> Sql {
 }
 
 ---
+The faults that still wait for a webhook, oldest first. A run sends up to 20; the rest
+go in a later one.
+---
+fn unhookedSql() -> Sql {
+	sql"FROM faults WHERE hooked = 0 AND open = 1 ORDER BY id LIMIT 20"
+}
+
+---
+Notes that a fault's webhook was sent, unless the fault has returned since: that is
+another webhook.
+---
+fn hookedSql(f: Fault) -> Sql {
+	sql"UPDATE faults SET hooked = 1 WHERE id = \(f.id) AND opened IS \(f.opened)"
+}
+
+---
+Lets every waiting fault go by, in a copy with no webhook: turning one on later doesn't
+start with old faults.
+---
+fn passHooksSql() -> Sql {
+	sql"UPDATE faults SET hooked = 1 WHERE hooked = 0"
+}
+
+---
+Takes the right to send webhooks for five minutes. Only one of several runs changes the
+row. A run that fails keeps the right, which is how the next try waits.
+---
+fn claimHookSql(now: Instant) -> Sql {
+	sql"""
+	UPDATE hook SET heldUntil = \((now + 5.minutes).toEpochMillis())
+	WHERE id = 1 AND (heldUntil IS NULL OR heldUntil <= \(now.toEpochMillis()))
+	"""
+}
+
+fn freeHookSql() -> Sql {
+	sql"UPDATE hook SET heldUntil = NULL WHERE id = 1"
+}
+
+---
 A Worker that sends its runs here.
 ---
 type Watched = {
@@ -245,12 +293,12 @@ fn ignoreSql(id: Int) -> Sql {
 }
 
 ---
-Opens a fault again by hand, as if it had never been marked. No email is due for it.
+Opens a fault again by hand, as if it had never been marked. No email or webhook is due for it.
 ---
 fn reopenSql(id: Int) -> Sql {
 	sql"""
 	UPDATE faults
-	SET open = 1, ignored = 0, told = 1, fixedAt = NULL, fixedVersion = NULL
+	SET open = 1, ignored = 0, told = 1, hooked = 1, fixedAt = NULL, fixedVersion = NULL
 	WHERE id = \(id)
 	"""
 }
@@ -268,8 +316,8 @@ fn forgetWorkersSql(before: Instant) -> Sql {
 }
 
 ---
-Records a sighting. Its email, if it is due one, is `post`'s to send. A failure is
-kept without the sighting's text, which can hold personal data.
+Records a sighting. Its email, if it is due one, is `post`'s to send, and its
+webhook is `callHook`'s. A failure is kept without the sighting's text, which can hold personal data.
 ---
 fn note(s: Sighting) -> Effect[()] given Clock, Logger, Store {
 	let stored <- Store.run(upsertSql(s))

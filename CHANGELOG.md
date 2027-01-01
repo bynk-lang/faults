@@ -3,6 +3,11 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
+## Unreleased
+
+- Webhooks: each new or returned fault can also go to an address of yours, signed as
+  Standard Webhooks describes. Turn them on with `./deploy.sh <folder> --new-webhook`.
+
 ## 0.2.0 (1 January 2027)
 
 - A read-only API, `/api/v1/faults`, with a key of its own. Turn it on with
