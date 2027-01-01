@@ -7,6 +7,8 @@ What changed in each release of Bynk Faults, newest first. To update your copy, 
 
 - Webhooks: each new or returned fault can also go to an address of yours, signed as
   Standard Webhooks describes. Turn them on with `./deploy.sh <folder> --new-webhook`.
+- Signing in with a link sent to `ALERT_TO`, so that you don't need to keep the access
+  key. Turn it on with `SIGN_IN_BY_EMAIL = yes` in `settings`.
 
 ## 0.2.0 (1 January 2027)
 

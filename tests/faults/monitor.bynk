@@ -1,5 +1,5 @@
 suite faults.monitor {
-	consumes bynk { Clock, Fetch, FetchError, Response, Secret }
+	consumes bynk { Clock, Fetch, FetchError, Random, Response, Secret }
 	consumes bynk.cloudflare { EmailError, TraceEvent, TraceException, TraceLevel, TraceLog, TraceOutcome, TraceRequest }
 
 	fn stackAt(line: Int) -> String {
@@ -27,6 +27,10 @@ suite faults.monitor {
 				},
 			],
 		}
+	}
+
+	type KeptLink = {
+		digest: String,
 	}
 
 	fn all() -> Effect[List[Fault]] given Store {
@@ -933,5 +937,100 @@ suite faults.monitor {
 		let _ <- collect.trace([run(6, 1000)])
 		let page <- web.GET("/", Shown {}) by Owner("owner")
 		expect !markup(page).contains("Webhooks are not being sent.")
+	}
+
+	// What the emailed link holds when the random bytes are the letter a, 32 times.
+	fn linkToken() -> String {
+		"6161616161616161616161616161616161616161616161616161616161616161"
+	}
+
+	case "no sign-in link is offered or sent unless it is switched on" {
+		let page <- web.GET("/", Shown {}) by Visitor
+		expect !markup(page).contains("Email me a sign-in link")
+		let asked <- links.POST("/sign-in/email", LinkRequest {}) by Visitor
+		expect asked is NotFound
+		let opened <- links.GET("/sign-in/link", LinkToken { token: linkToken() }) by Visitor
+		expect opened is NotFound
+		let used <- links.POST("/sign-in/link", LinkToken { token: linkToken() }) by Visitor
+		expect used is NotFound
+		expect Alerts.send called 0 times
+	}
+
+	case "an emailed link names the fault, and works once" {
+		stub Random.bytes(_) returns Bytes.fromUtf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		expect signInPage(false, 7, true).toString().contains("Email me a sign-in link")
+		let asked <- askForLink(true, 7)
+		expect markup(asked).contains("Check your email")
+		expect !markup(asked).contains("you@example.com")
+		expect Alerts.send called once
+		expect Alerts.send called with message.to == ["you@example.com"]
+		expect Alerts.send called with message.text.getOrElse("").contains("https://faults.example.com/sign-in/link?token=\(linkToken())&fault=7")
+		let link = LinkToken {
+			token: linkToken(),
+			fault: 7,
+		}
+		expect linkPage(link).toString().contains(linkToken())
+		// A failure of the database uses nothing up, and isn't called a bad link.
+		let _ <- Store.run(sql"""
+			CREATE TRIGGER down BEFORE UPDATE ON links WHEN NOT EXISTS (SELECT 1 FROM faults)
+			BEGIN SELECT RAISE(ABORT, 'down'); END
+		""")
+		let down <- followLink(true, link)
+		expect down is PageError(503, _)
+		// A stored fault lifts that.
+		let _ <- Store.run(upsertSql(testSighting(Instant.fromEpochMillis(1000))))
+		let used <- followLink(true, link)
+		expect used is SeeOther("/faults/7")
+		let twice <- followLink(true, link)
+		expect twice is PageError(403, _)
+	}
+
+	case "a sign-in link stops working after 15 minutes, and another one never worked" {
+		stub Random.bytes(_) returns Bytes.fromUtf8("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+		let _ <- askForLink(true, 0)
+		let wrong <- followLink(true, LinkToken { token: "a-guess" })
+		expect wrong is PageError(403, _)
+		let none <- followLink(true, LinkToken { token: "" })
+		expect none is PageError(403, _)
+		let kept <- Store.firstAs[KeptLink](sql"FROM links")
+		let digest = kept.getOrElse(None).map((k) => k.digest).getOrElse("")
+		expect digest != "" && digest != linkToken()
+		let stolen <- followLink(true, LinkToken { token: digest })
+		expect stolen is PageError(403, _)
+		advance Clock by 15.minutes
+		let late <- followLink(true, LinkToken { token: linkToken() })
+		expect late is PageError(403, _)
+	}
+
+	case "links go at most once a minute, and five an hour" {
+		let _ <- askForLink(true, 0)
+		let soon <- askForLink(true, 0)
+		expect soon is PageError(503, _)
+		expect Alerts.send called once
+		advance Clock by 2.minutes
+		let _ <- askForLink(true, 0)
+		advance Clock by 2.minutes
+		let _ <- askForLink(true, 0)
+		advance Clock by 2.minutes
+		let _ <- askForLink(true, 0)
+		advance Clock by 2.minutes
+		let _ <- askForLink(true, 0)
+		advance Clock by 2.minutes
+		let sixth <- askForLink(true, 0)
+		expect sixth is PageError(503, _)
+		expect Alerts.send called 5 times
+		advance Clock by 1.hour
+		let later <- askForLink(true, 0)
+		expect later is Page(_)
+	}
+
+	case "a link that could not be emailed says so, and to use the key" {
+		stub Alerts.send(_) returns Err(SenderNotVerified)
+		let r <- askForLink(true, 0)
+		expect r is PageError(503, _)
+		let again <- askForLink(true, 0)
+		expect again is PageError(503, _)
+		// Both tried: the first didn't count as the one a minute.
+		expect Alerts.send called 2 times
 	}
 }

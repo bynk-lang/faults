@@ -53,6 +53,7 @@ change SITE_NAME 'SITE_NAME = a "quoted" name'; refused "a quotation mark"
 change ACCOUNT_ID "ACCOUNT_ID = shop"; refused "an account's name"
 change SOURCES "SOURCES = https://git.shop.test/shop"; refused "a source with no {commit}"
 change SOURCES "SOURCES = git.shop.test/{commit}"; refused "a source that isn't https"
+change "# mine" "SIGN_IN_BY_EMAIL = perhaps"; refused "signing in by email, perhaps"
 settings; echo "ALERT_CC = me@shop.test" >> "$copy/settings"; refused "an unknown setting"; says "line 9"
 settings; echo "ALERT_TO = you@shop.test" >> "$copy/settings"; refused "a setting set twice"
 settings; CLOUDFLARE_API_TOKEN="" refused "no API token"; says "CLOUDFLARE_API_TOKEN"
@@ -82,6 +83,7 @@ passed 'SITE_NAME = "Shop & co | staging"'
 passed 'account: 0123456789abcdef0123456789abcdef'
 passed 'SOURCES = "https://git.shop.test/shop/blob/{commit}/ blog=https://git.shop.test/blog/blob/{commit}"'
 passed "workers_dev = false"
+passed 'SIGN_IN_BY_EMAIL = ""'
 key=$(sed -n 's/^key: //p' "$FAKE_LOG")
 [ "${#key}" = 64 ] || fail "the access key is ${#key} characters"
 [ "$key" != "$failed_key" ] || fail "the access key is the same each time"
@@ -92,6 +94,14 @@ says "Sign in at https://faults.shop.test"
 deployed || fail "an update"
 passed "key: none"
 [ "$(grep -cx id "$copy/bynk.deploy.lock")" = 3 ] || fail "an update started from another lock"
+
+change "# mine" "SIGN_IN_BY_EMAIL = yes"
+deployed || fail "signing in by email"
+passed 'SIGN_IN_BY_EMAIL = "yes"'
+change "# mine" "SIGN_IN_BY_EMAIL = no"
+deployed || fail "no signing in by email"
+passed 'SIGN_IN_BY_EMAIL = ""'
+settings
 
 deployed --new-key || fail "a new key"
 passed "npx: --yes wrangler secret put ACCESS_KEY --name bynk-faults"

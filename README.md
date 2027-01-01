@@ -69,6 +69,17 @@ young: [tell us](https://github.com/bynk-lang/faults/issues) what goes wrong or 
   make the token under **My Profile**, **API Tokens**: it doesn't take one that belongs to
   the account. Elsewhere either kind works.
 
+## Sign in by email
+
+With `SIGN_IN_BY_EMAIL = yes` in `settings`, the sign-in page also has **Email me a sign-in
+link**, so you don't need to keep the access key. The link goes to `ALERT_TO`, works once,
+and stops working after 15 minutes. It can be opened on another device.
+
+It is off by default, because anyone who reads that inbox can then sign in: leave it off
+when the alerts go to a shared address. At most one link goes each minute, and five each
+hour, so that a stranger who presses the button can't fill your inbox. The access key
+always works too, which matters when email doesn't.
+
 ## What counts as a fault
 
 - An exception that a handler, a job or a queue message ended in.

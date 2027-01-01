@@ -64,7 +64,7 @@ service web from http {
 		given Clock, Store
 	{
 		match who {
-			Visitor => Page(signInPage(false, 0)),
+			Visitor => Page(signInPage(false, 0, emailSignIn())),
 			Owner(_) => {
 				let now <- Clock.now()
 				let rows <- Store.select[Fault](shownSql(query.worker))
@@ -109,7 +109,7 @@ service web from http {
 			let cookie <- Owner.issue("owner")
 			SeeOther(if body.fault > 0 { "/faults/\(body.fault)" } else { "/" }).withCookie(cookie)
 		} else {
-			PageError(Forbidden, signInPage(true, body.fault))
+			PageError(Forbidden, signInPage(true, body.fault, emailSignIn()))
 		}
 	}
 
@@ -123,7 +123,7 @@ service web from http {
 		given Clock, Store
 	{
 		match who {
-			Visitor => Page(signInPage(false, id)),
+			Visitor => Page(signInPage(false, id, emailSignIn())),
 			Owner(_) => {
 				let now <- Clock.now()
 				let row <- Store.firstAs[Fault](sql"FROM faults WHERE id = \(id)")
