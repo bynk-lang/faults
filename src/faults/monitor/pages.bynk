@@ -43,21 +43,38 @@ fn signedInPage(title: String, content: Html) -> Html {
 	)
 }
 
+fn signedOutPage(title: String, content: Html) -> Html {
+	shell.fill(Shell {
+		title: "\(title) · \(siteLabel()) · Bynk Faults",
+		site: siteLabel(),
+		account: Html.empty(),
+		content: content,
+	})
+}
+
 ---
 The sign-in form. `fault` is the fault the visitor asked for, `0` for none: an
-email links to one, and signing in goes on to it.
+email links to one, and signing in goes on to it. `byEmail` adds the button that asks for a link.
 ---
-fn signInPage(refused: Bool, fault: Int) -> Html {
+fn signInPage(refused: Bool, fault: Int, byEmail: Bool) -> Html {
 	let problem = if refused {
 		html"<p class=\"problem\" role=\"alert\"><strong>That isn't the access key.</strong> It is the <code>ACCESS_KEY</code> secret of this Worker.</p>"
 	} else {
 		Html.empty()
 	}
-	shell.fill(Shell {
-		title: "Sign in · \(siteLabel()) · Bynk Faults",
-		site: siteLabel(),
-		account: Html.empty(),
-		content: html"""
+	let email = if byEmail {
+		html"""
+		<form class="or" method="post" action="/sign-in/email">
+			<input type="hidden" name="fault" value="\(fault)">
+			<button class="quiet">Email me a sign-in link</button>
+		</form>
+		"""
+	} else {
+		Html.empty()
+	}
+	signedOutPage(
+		"Sign in",
+		html"""
 		<h1>Sign in</h1>
 		\(problem)
 		<form method="post" action="/sign-in">
@@ -66,8 +83,9 @@ fn signInPage(refused: Bool, fault: Int) -> Html {
 			<input id="key" name="key" type="password" autocomplete="current-password" required>
 			<button>Sign in</button>
 		</form>
-		""",
-	})
+		\(email)
+		"""
+	)
 }
 
 ---

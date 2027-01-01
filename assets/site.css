@@ -112,6 +112,7 @@ dt { color: var(--ink-muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
 
 button { flex: none; min-height: 2.75rem; white-space: nowrap; padding: 0 1.25rem; font: 600 1rem/1 var(--sans); color: var(--on-brand); background: var(--brand); border: 1px solid var(--brand); border-radius: .5rem; cursor: pointer; }
+form.or { margin-top: 1rem; }
 button.quiet { min-height: 2.5rem; padding: 0 1rem; font-size: .875rem; color: var(--ink); background: none; border-color: var(--line-strong); }
 label { font-weight: 600; }
 input { display: block; width: 100%; max-width: 26rem; min-height: 2.75rem; margin: .375rem 0 1rem; padding: 0 .75rem; font: inherit; color: inherit; background: var(--panel); border: 1px solid var(--line-strong); border-radius: .5rem; }

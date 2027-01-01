@@ -22,8 +22,9 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
   Emails, their subjects and this Worker's own logs leave the message out, and
   the text for a coding agent has it only when asked. Everything read from a
   fault is escaped where it is shown.
-- **Sign-in.** Every page and action but the sign-in form needs the `Owner`
-  cookie. The access key is compared in constant time, has a minimum length
+- **Sign-in.** Every page and action but the sign-in forms needs the `Owner`
+  cookie. An emailed link is off unless `SIGN_IN_BY_EMAIL` is `yes`, goes only to
+  `ALERT_TO`, works once for 15 minutes, and is kept only as a digest. The access key is compared in constant time, has a minimum length
   and a limit on attempts, and no key set lets no one in. No secret appears in
   code, tests, logs or the committed `bynk.toml`.
 - **The read-only API.** Every route needs `READ_KEY`, which never signs in or changes

@@ -4,6 +4,10 @@
 # Who gets the emails. One address.
 ALERT_TO = you@example.com
 
+# Write yes to add "Email me a sign-in link" to the sign-in page, so that you don't need
+# the access key. The link goes to ALERT_TO: anyone who reads that inbox can sign in.
+SIGN_IN_BY_EMAIL =
+
 # Who they come from: an address on a domain with Email Sending enabled.
 ALERT_FROM = faults@example.com
 

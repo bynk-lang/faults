@@ -1,0 +1,214 @@
+context faults.monitor
+
+uses bynk.html
+consumes bynk { Clock, Logger, Random }
+consumes bynk.crypto { Crypto, Digest }
+consumes bynk.cloudflare { EmailMessage, Sql }
+
+// Signing in with a link sent to ALERT_TO, for a copy whose SIGN_IN_BY_EMAIL is "yes". Off
+// unless it is asked for, because it lets in anyone who can read that inbox.
+
+const SignInByEmail: String = env(SIGN_IN_BY_EMAIL, "")
+
+fn emailSignIn() -> Bool {
+	SignInByEmail == "yes"
+}
+
+---
+What a form that asks for a link sends: the fault to go on to, `0` for none.
+---
+type LinkRequest = {
+	fault: Int = 0,
+}
+
+type LinkToken = {
+	token: String = "",
+	fault: Int = 0,
+}
+
+fn digestOf(token: String) -> Effect[String] given Crypto {
+	let digest <- Crypto.digest(Sha256, Bytes.fromUtf8(token))
+	digest.toHex()
+}
+
+---
+Keeps a new link, unless one was sent in the last minute or five in the last hour. So a
+stranger who presses the button can't fill the inbox. The count is for the whole copy, as
+all its links go to one place.
+---
+fn keepLinkSql(digest: String, now: Instant) -> Sql {
+	sql"""
+	INSERT INTO links (digest, sentAt)
+	SELECT \(digest), \(now.toEpochMillis())
+	WHERE NOT EXISTS (SELECT 1 FROM links WHERE sentAt > \((now - 1.minute).toEpochMillis()))
+		AND (SELECT count(*) FROM links WHERE sentAt > \((now - 1.hour).toEpochMillis())) < 5
+	"""
+}
+
+fn forgetLinksSql(now: Instant) -> Sql {
+	sql"DELETE FROM links WHERE sentAt <= \((now - 1.hour).toEpochMillis())"
+}
+
+---
+Uses a link up. Only one of two tries at once changes the row.
+---
+fn useLinkSql(digest: String, now: Instant) -> Sql {
+	sql"""
+	UPDATE links SET used = 1
+	WHERE digest = \(digest) AND used = 0 AND sentAt > \((now - 15.minutes).toEpochMillis())
+	"""
+}
+
+fn linkMessage(token: String, fault: Int) -> EmailMessage {
+	let on = if fault > 0 { "&fault=\(fault)" } else { "" }
+	EmailMessage {
+		from: "Bynk Faults <\(AlertFrom)>",
+		to: [AlertTo],
+		subject: "[\(siteLabel())] Your sign-in link",
+		text: Some([
+			"Open this to sign in to Bynk Faults. It works once, in the next 15 minutes:",
+			"",
+			"\(SiteUrl)/sign-in/link?token=\(token)\(on)",
+			"",
+			"If you didn't ask for it, ignore this email. Nobody is signed in until the link is used.",
+		].join("\n")),
+	}
+}
+
+---
+Emails a new link, or says in a few words why none went. The same words answer everyone,
+and they don't say where links go.
+---
+fn sendLink(fault: Int)
+	-> Effect[Result[(), String]]
+	given Alerts, Clock, Crypto, Logger, Random, Store
+{
+	let now <- Clock.now()
+	let bytes <- Random.bytes(32)
+	let token = bytes.toHex()
+	let digest <- digestOf(token)
+	let _ <- Store.run(forgetLinksSql(now))
+	let kept <- Store.run(keepLinkSql(digest, now))
+	match kept {
+		Err(_) => {
+			do Logger.error("a sign-in link could not be stored")
+			Err("The database did not answer. Try again in a minute, or use the access key.")
+		},
+		Ok(r) => if r.changes == 0 {
+			Err("A link was sent a moment ago, or five were in the last hour. Look for the latest one, or use the access key.")
+		} else {
+			let sent <- Alerts.send(linkMessage(token, fault))
+			match sent {
+				Ok(_) => Ok(()),
+				Err(e) => {
+					do Logger.error("a sign-in link could not be emailed: \(refusal(e))")
+					Err("The email could not be sent. Use the access key.")
+				},
+			}
+		},
+	}
+}
+
+---
+The page a link opens. It has a button, and opening it signs no one in, because mail
+programs and virus scanners open links too and would use this one up.
+---
+fn linkPage(link: LinkToken) -> Html {
+	signedOutPage(
+		"Sign in",
+		html"""
+		<h1>Sign in</h1>
+		<form method="post" action="/sign-in/link">
+			<input type="hidden" name="token" value="\(link.token)">
+			<input type="hidden" name="fault" value="\(link.fault)">
+			<button>Sign in to \(siteLabel())</button>
+		</form>
+		"""
+	)
+}
+
+---
+What asking for a link answers. `on` is whether this copy signs in by email.
+---
+fn askForLink(on: Bool, fault: Int)
+	-> Effect[HttpResult[()]]
+	given Alerts, Clock, Crypto, Logger, Random, Store
+{
+	if !on {
+		NotFound
+	} else {
+		let sent <- sendLink(fault)
+		match sent {
+			Ok(_) => Page(
+				signedOutPage(
+					"Check your email",
+					html"<h1>Check your email</h1><p>A sign-in link is on its way to the address that gets the alerts. It works once, in the next 15 minutes.</p>"
+				)
+			),
+			Err(why) => PageError(
+				ServiceUnavailable,
+				signedOutPage(
+					"No link was sent",
+					html"<h1>No link was sent</h1><p class=\"problem\" role=\"alert\">\(why)</p><p><a href=\"/\">Back to signing in</a></p>"
+				)
+			),
+		}
+	}
+}
+
+---
+Whether a link signs in, which uses it up. Never where `on` is `false`.
+---
+fn useLink(on: Bool, token: String) -> Effect[Bool] given Clock, Crypto, Store {
+	if !on {
+		false
+	} else {
+		let now <- Clock.now()
+		let digest <- digestOf(token)
+		let used <- Store.run(useLinkSql(digest, now))
+		used.map((r) => r.changes).getOrElse(0) == 1
+	}
+}
+
+service links from http {
+	security {
+		csp: computed,
+	}
+
+	@form
+	@rateLimit(SignInLimit, key: clientIp)
+	on POST("/sign-in/email") (body: LinkRequest)
+		-> Effect[HttpResult[()]]
+		by v: Visitor
+		given Alerts, Clock, Crypto, Logger, Random, Store
+	{
+		askForLink(emailSignIn(), body.fault)
+	}
+
+	@cache(noStore: true)
+	on GET("/sign-in/link") (query: LinkToken) -> Effect[HttpResult[()]] by v: Visitor {
+		if emailSignIn() { Page(linkPage(query)) } else { NotFound }
+	}
+
+	@form
+	@rateLimit(SignInLimit, key: clientIp)
+	on POST("/sign-in/link") (body: LinkToken)
+		-> Effect[HttpResult[()]]
+		by v: Visitor
+		given Clock, Crypto, Store
+	{
+		let good <- useLink(emailSignIn(), body.token)
+		if good {
+			let cookie <- Owner.issue("owner")
+			SeeOther(if body.fault > 0 { "/faults/\(body.fault)" } else { "/" }).withCookie(cookie)
+		} else {
+			PageError(
+				Forbidden,
+				signedOutPage(
+					"That link doesn't work",
+					html"<h1>That link doesn't work</h1><p class=\"problem\" role=\"alert\">It works once, for 15 minutes.</p><p><a href=\"/\">Back to signing in</a></p>"
+				)
+			)
+		}
+	}
+}
