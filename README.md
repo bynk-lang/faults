@@ -259,7 +259,8 @@ and path that were asked for are known. Every part that could be a value is repl
 A fault's message and stack can hold your users' data, if your code puts it in an error.
 Both are stored in your database and shown to everyone who can sign in. The read key
 gives the message too, when asked for it. Emails and webhooks leave them out. A fault not seen for 90
-days is deleted, and so is a Worker not heard from. The names and addresses of people are
+days is deleted, and so is a Worker not heard from. How often each fault happened in each
+hour is kept for eight days, as counts alone, and goes with its fault. The names and addresses of people are
 kept until you remove them. A
 person's name stays on the faults they marked, for as long as the fault is kept.
 

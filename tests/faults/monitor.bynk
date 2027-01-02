@@ -1682,6 +1682,35 @@ suite faults.monitor {
 		expect Alerts.send called 2 times
 	}
 
+	case "a new fault whose email was refused until it spiked too gets one email for both" {
+		do burst(0, 7)
+		do burst(14, 21)
+		do checkSpikes(atHour(14, 30))
+		let _ <- post()
+		expect Alerts.send called once
+		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Error at src/shop/api.bynk:6"
+		expect Alerts.send called with message.text.any((t) => t.startsWith("A fault has happened for the first time. It has happened 21 times since 14:00 UTC."))
+		let faults <- all()
+		expect faults.map((f) => [f.told, f.spikeTold]) == [[1, 1]]
+		let waiting <- Store.select[Fault](untoldSql())
+		expect waiting.getOrElse([]).isEmpty()
+	}
+
+	case "a spike and a new fault go in one email, each with its own line" {
+		do burst(0, 7)
+		let _ <- Store.run(sql"UPDATE faults SET told = 1")
+		do burst(14, 21)
+		do checkSpikes(atHour(14, 30))
+		let spiking <- all()
+		expect digestSubject(spiking.concat(spiking)) == "[faults.example.com] 2 faults happening more often"
+		do sightingsIn(jobRun("tidy", 1), atHour(14, 0)).forEach((s) => note(s))
+		let _ <- post()
+		expect Alerts.send called once
+		expect Alerts.send called with message.subject == "[faults.example.com] 2 faults: new, returned or more often"
+		expect Alerts.send called with message.text.any((t) => t.startsWith("More often: Error at src/shop/api.bynk:6, shop.api GET /orders/:id\nIt has happened 21 times since 14:00 UTC."))
+		expect Alerts.send called with message.text.any((t) => t.contains("\n\nNew: "))
+	}
+
 	case "a spike noticed while an email was being sent still gets its own" {
 		do burst(0, 1)
 		let before <- all()
