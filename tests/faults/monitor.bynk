@@ -1354,7 +1354,7 @@ suite faults.monitor {
 		expect back.map((f) => f.open) == [0]
 		let r <- web.GET("/faults/:id", 1) by Owner("key")
 		expect markup(r).contains("The job ran again")
-		let _ <- Store.run(toldSql(1))
+		do back.forEach((f) => told(f))
 		let _ <- checkJobs(hoursOn(73))
 		let gone <- all()
 		expect gone.map((f) => [f.open, f.sightings]) == [[1, 2]]
@@ -1515,5 +1515,292 @@ suite faults.monitor {
 		let _ <- Store.run(forgetJobsSql(hoursOn(2400)))
 		let jobs <- Store.select[Job](jobsSql())
 		expect jobs.getOrElse([]).map((j) => j.cron) == ["0 0 1 1 *"]
+	}
+
+	// A day in January, at 00:00, as an hour's number: faults are judged against hours near it.
+	const Hour0: Int = 499704
+
+	fn atHour(h: Int, minute: Int) -> Instant {
+		Instant.fromEpochMillis((Hour0 + h) * 3600000 + minute * 60000)
+	}
+
+	---
+	The same fault, `n` times in one hour.
+	---
+	fn burst(h: Int, n: Int) -> Effect[()] given Clock, Logger, Store {
+		do List.range(0, n).forEach((i) => hit(h, i))
+	}
+
+	fn hit(h: Int, i: Int) -> Effect[()] given Clock, Logger, Store {
+		let at = (Hour0 + h) * 3600000 + i
+		do sightingsIn(run(6, at), atHour(h, 0)).forEach((s) => note(s))
+	}
+
+	---
+	The fault as it stands after a check in the middle of hour `h`: how many times and the
+	busiest hour, or nothing when it didn't spike.
+	---
+	fn spikeAfter(h: Int) -> Effect[List[List[Int]]] given Clock, Logger, Store {
+		do checkSpikes(atHour(h, 30))
+		let faults <- all()
+		faults.filter((f) => f.spikeAt == Some(atHour(h, 30).toEpochMillis())).map((f) => [
+			f.spikeTimes.getOrElse(0),
+			f.spikePeak.getOrElse(0),
+		])
+	}
+
+	case "a fault spikes at 20 times in the hour and three times its busiest" {
+		do burst(0, 7)
+		do burst(5, 2)
+		do burst(9, 20)
+		let under <- spikeAfter(9)
+		expect under.isEmpty()
+		do burst(9, 1)
+		let over <- spikeAfter(9)
+		expect over == [[21, 7]]
+	}
+
+	case "19 times in an hour is never a spike, however quiet the fault was" {
+		do burst(0, 1)
+		do burst(9, 19)
+		let under <- spikeAfter(9)
+		expect under.isEmpty()
+		do burst(9, 1)
+		let over <- spikeAfter(9)
+		expect over == [[20, 1]]
+	}
+
+	case "an hour is compared with the eight days before it, and no further" {
+		do burst(0, 10)
+		do burst(192, 20)
+		let inside <- spikeAfter(192)
+		expect inside.isEmpty()
+		do burst(193, 20)
+		// Hour 192 is in view now, with its 20, so this is no spike either.
+		let after <- spikeAfter(193)
+		expect after.isEmpty()
+		do burst(386, 20)
+		let alone <- spikeAfter(386)
+		expect alone == [[20, 0]]
+	}
+
+	case "a new fault is not judged until it has one full hour to compare with" {
+		do burst(0, 1)
+		do burst(1, 60)
+		let early <- spikeAfter(1)
+		expect early.isEmpty()
+		do burst(2, 180)
+		let due <- spikeAfter(2)
+		expect due == [[180, 60]]
+	}
+
+	case "a fault that returned is not judged in its first hours either" {
+		do burst(0, 1)
+		let _ <- Store.run(markFixedSql(1, "Ali", atHour(1, 0)))
+		do burst(20, 50)
+		let early <- spikeAfter(20)
+		expect early.isEmpty()
+		do burst(22, 150)
+		let due <- spikeAfter(22)
+		expect due == [[150, 50]]
+	}
+
+	case "a fault spikes at most once a day" {
+		do burst(0, 1)
+		do burst(9, 20)
+		let first <- spikeAfter(9)
+		expect first == [[20, 1]]
+		do burst(12, 100)
+		let second <- spikeAfter(12)
+		expect second.isEmpty()
+		do burst(34, 400)
+		let nextDay <- spikeAfter(34)
+		expect nextDay == [[400, 100]]
+	}
+
+	case "the last minute of an hour is judged too" {
+		do burst(0, 1)
+		do burst(9, 20)
+		do checkSpikes(atHour(10, 0))
+		let faults <- all()
+		expect faults.map((f) => f.spikeTimes) == [Some(20)]
+	}
+
+	case "an ignored fault and a fixed one don't spike" {
+		do burst(0, 1)
+		let _ <- Store.run(ignoreSql(1, "Ali", atHour(1, 0)))
+		do burst(9, 50)
+		let ignored <- spikeAfter(9)
+		expect ignored.isEmpty()
+		let _ <- Store.run(markFixedNextSql(1, "Ali", atHour(9, 31)))
+		do burst(10, 200)
+		let fixed <- spikeAfter(10)
+		expect fixed.isEmpty()
+	}
+
+	case "a fault from before the hours were kept waits until there are some" {
+		do burst(0, 1)
+		let _ <- Store.run(sql"UPDATE faults SET spikesFrom = \(atHour(200, 0).toEpochMillis())")
+		do burst(199, 20)
+		let early <- spikeAfter(199)
+		expect early.isEmpty()
+		do burst(201, 60)
+		let due <- spikeAfter(201)
+		expect due == [[60, 20]]
+	}
+
+	case "a spike is one email, with its numbers and without the message" {
+		do burst(0, 7)
+		let _ <- post()
+		do burst(14, 21)
+		advance Clock by 5.minutes
+		// Two checks, as when two runs overlap.
+		do checkSpikes(atHour(14, 30))
+		do checkSpikes(atHour(14, 30))
+		let _ <- post()
+		advance Clock by 5.minutes
+		let _ <- post()
+		expect Alerts.send called 2 times
+		expect Alerts.send called with message.subject == "[faults.example.com] Fault happening more often: Error at src/shop/api.bynk:6"
+		expect Alerts.send called with message.text.any((t) => t.startsWith("It has happened 21 times since 14:00 UTC. Its busiest hour in the last eight days had 7."))
+		expect Alerts.send called with message.html.any((t) => t.contains("It has happened 21 times since 14:00 UTC."))
+		expect Alerts.send called with !message.text.getOrElse("").contains("boom")
+	}
+
+	case "a refused spike email is tried again" {
+		stub Alerts.send(_) returns Err(DailyLimit)
+		do burst(0, 1)
+		let _ <- Store.run(sql"UPDATE faults SET told = 1")
+		do burst(9, 20)
+		do checkSpikes(atHour(9, 30))
+		let refused <- post()
+		expect !refused
+		let waiting <- Store.select[Fault](untoldSql())
+		expect waiting.getOrElse([]).length() == 1
+		advance Clock by 5.minutes
+		let _ <- post()
+		expect Alerts.send called 2 times
+	}
+
+	case "a new fault whose email was refused until it spiked too gets one email for both" {
+		do burst(0, 7)
+		do burst(14, 21)
+		do checkSpikes(atHour(14, 30))
+		let _ <- post()
+		expect Alerts.send called once
+		expect Alerts.send called with message.subject == "[faults.example.com] New fault: Error at src/shop/api.bynk:6"
+		expect Alerts.send called with message.text.any((t) => t.startsWith("A fault has happened for the first time. It has happened 21 times since 14:00 UTC."))
+		let faults <- all()
+		expect faults.map((f) => [f.told, f.spikeTold]) == [[1, 1]]
+		let waiting <- Store.select[Fault](untoldSql())
+		expect waiting.getOrElse([]).isEmpty()
+	}
+
+	case "a spike and a new fault go in one email, each with its own line" {
+		do burst(0, 7)
+		let _ <- Store.run(sql"UPDATE faults SET told = 1")
+		do burst(14, 21)
+		do checkSpikes(atHour(14, 30))
+		let spiking <- all()
+		expect digestSubject(
+			spiking.concat(spiking)
+		) == "[faults.example.com] 2 faults happening more often"
+		do sightingsIn(jobRun("tidy", 1), atHour(14, 0)).forEach((s) => note(s))
+		let _ <- post()
+		expect Alerts.send called once
+		expect Alerts.send called with message.subject == "[faults.example.com] 2 faults: new, returned or more often"
+		expect Alerts.send called with message.text.any((t) => t.startsWith("More often: Error at src/shop/api.bynk:6, shop.api GET /orders/:id\nIt has happened 21 times since 14:00 UTC."))
+		expect Alerts.send called with message.text.any((t) => t.contains("\n\nNew: "))
+	}
+
+	case "a spike noticed while an email was being sent still gets its own" {
+		do burst(0, 1)
+		let before <- all()
+		do burst(9, 20)
+		do checkSpikes(atHour(9, 30))
+		do before.forEach((f) => told(f))
+		let waiting <- Store.select[Fault](untoldSql())
+		expect waiting.getOrElse([]).map((f) => [f.told, f.spikeTold]) == [[1, 0]]
+	}
+
+	case "a spike that waits is dropped when its fault is marked as fixed or ignored" {
+		do burst(0, 1)
+		let _ <- Store.run(sql"UPDATE faults SET told = 1, hooked = 1")
+		do burst(9, 20)
+		do checkSpikes(atHour(9, 30))
+		let _ <- Store.run(ignoreSql(1, "Ali", atHour(9, 31)))
+		let _ <- Store.run(reopenSql(1))
+		let untold <- Store.select[Fault](untoldSql())
+		let unhooked <- Store.select[Fault](unhookedSql())
+		expect untold.getOrElse([]).isEmpty()
+		expect unhooked.getOrElse([]).isEmpty()
+	}
+
+	case "a spike goes to the webhook once, after the fault's own" {
+		env {
+			WEBHOOK_URL = "https://hooks.shop.test/a-token"
+			WEBHOOK_KEY = "whsec_MfKQ9r8GKYqrTwjUPD8ILPZIo2LaLaSw"
+		}
+		stub Fetch.sendWith(_, _) returns hookAnswer(204)
+		do burst(0, 7)
+		do burst(14, 21)
+		do checkSpikes(atHour(14, 30))
+		let _ <- callHook()
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"type\":\"fault.new\"")
+		expect Fetch.sendWith called once
+		let _ <- callHook()
+		let _ <- callHook()
+		expect Fetch.sendWith called 2 times
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"type\":\"fault.spiking\"")
+		expect Fetch.sendWith called with req.body.getOrElse("").contains("\"times\":21,\"busiest\":7")
+		expect Fetch.sendWith called with req.headers.get("webhook-id") == Some("fault-1-spike-\(atHour(14, 30).toEpochMillis())")
+	}
+
+	case "a check that fails is shown, and the next one finds the spike" {
+		do burst(0, 1)
+		do burst(9, 20)
+		let _ <- Store.run(
+			sql"CREATE TRIGGER stuck BEFORE UPDATE OF spikeAt ON faults BEGIN SELECT RAISE(ABORT, 'stuck'); END"
+		)
+		do checkSpikes(atHour(9, 30))
+		let r <- web.GET("/", Shown {}) by Owner("key")
+		expect markup(r).contains("could not be looked for")
+		let _ <- Store.run(sql"DROP TRIGGER IF EXISTS stuck")
+		let found <- spikeAfter(9)
+		expect found == [[20, 1]]
+	}
+
+	case "a sighting that can't be counted in its hour is kept, and that is shown" {
+		let _ <- Store.run(
+			sql"CREATE TRIGGER uncounted BEFORE INSERT ON hours BEGIN SELECT RAISE(ABORT, 'uncounted'); END"
+		)
+		let _ <- collect.trace([run(6, 1000)])
+		let _ <- Store.run(sql"DROP TRIGGER IF EXISTS uncounted")
+		let faults <- all()
+		expect faults.map((f) => f.sightings) == [1]
+		expect Alerts.send called once
+		let r <- web.GET("/", Shown {}) by Owner("key")
+		expect markup(r).contains("was not counted in its hour")
+	}
+
+	case "a fault's page draws its last eight days" {
+		let now <- Clock.now()
+		let _ <- collect.trace([run(6, now.toEpochMillis()), run(6, now.toEpochMillis())])
+		let r <- web.GET("/faults/:id", 1) by Owner("key")
+		expect markup(r).contains("The last eight days")
+		expect markup(r).contains("and had 2.")
+		expect markup(r).contains("class=\"up-20\"")
+	}
+
+	case "the counts of old hours and of forgotten faults are deleted" {
+		do burst(0, 1)
+		do burst(9, 2)
+		let _ <- Store.run(forgetHoursSql(atHour(193, 0)))
+		let kept <- Store.select[Hour](sql"FROM hours")
+		expect kept.getOrElse([]).map((h) => h.times) == [2]
+		let _ <- Store.run(sql"DELETE FROM faults")
+		let _ <- Store.run(forgetHoursSql(atHour(193, 0)))
+		let none <- Store.select[Hour](sql"FROM hours")
+		expect none.getOrElse([]).isEmpty()
 	}
 }

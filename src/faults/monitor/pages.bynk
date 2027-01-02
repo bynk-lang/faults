@@ -162,6 +162,8 @@ fn troubleList(troubles: List[Trouble], now: Int) -> Html {
 					"Some faults were not stored."
 				} else if t.kind == "webhook" {
 					"Webhooks are not being sent."
+				} else if t.kind == "spikes" {
+					"An alert that a fault happens more often may be missing."
 				} else if t.kind == "sign-in" {
 					"A sign-in link was not emailed."
 				} else {
@@ -426,6 +428,49 @@ fn statePart(f: Fault, now: Int) -> Html {
 	}
 }
 
+---
+One hour's column, which shows its count when pointed at. Its height is a class, in
+twentieths of the busiest hour's, because a page here has no styles of its own.
+---
+fn hourBar(hour: Int, hours: List[Hour], most: Int) -> Html {
+	let n = hours.find((h) => h.hour == hour).map((h) => h.times).getOrElse(0)
+	if n == 0 {
+		html"<i></i>"
+	} else {
+		let level = (n * 20 + most - 1) / most
+		html"<i class=\"up-\(level)\" title=\"\(minuteOf(hourStart(hour))): \(times(n))\"></i>"
+	}
+}
+
+---
+How often a fault happened in each hour of the last eight days. Nothing is drawn for one
+that wasn't seen in them.
+---
+fn hoursPart(f: Fault, hours: List[Hour], now: Int) -> Html {
+	let most = hours.fold(0, (m, h) => if h.times > m { h.times } else { m })
+	let start = hourOf(Instant.fromEpochMillis(now)) - HoursKept + 1
+	let busiest = hours.filter((h) => h.times == most).last()
+	match busiest {
+		None => Html.empty(),
+		Some(b) => {
+			let bars = List.range(0, HoursKept).map((n) => hourBar(start + n, hours, most))
+			let summary = "The busiest hour began at \(minuteOf(hourStart(b.hour))), and had \(b.times)."
+			let spike = match f.spikeAt {
+				Some(at) => html" It was last found to happen much more often \(moment(at, now)).",
+				None => Html.empty(),
+			}
+			html"""
+			<h2>The last eight days</h2>
+			<figure class="hours">
+				<div class="bars" role="img" aria-label="Sightings in each hour of the last eight days. \(summary)">\(Html.join(bars))</div>
+				<div class="ends soft"><span>\(minuteOf(hourStart(start)))</span><span>Now</span></div>
+				<figcaption class="soft">Each bar is an hour. \(summary)\(spike)</figcaption>
+			</figure>
+			"""
+		},
+	}
+}
+
 fn seenRow(s: Seen, now: Int) -> Html {
 	html"<tr><td>\(moment(s.at, now))</td><td><code>\(s.version.getOrElse("Not known").slice(0, 9))</code></td><td><code>\(s.trace.getOrElse(""))</code></td></tr>"
 }
@@ -493,7 +538,7 @@ fn agentPart(f: Fault) -> Html {
 	"""
 }
 
-fn faultPage(who: Who, f: Fault, seen: List[Seen], now: Int) -> Html {
+fn faultPage(who: Who, f: Fault, seen: List[Seen], hours: List[Hour], now: Int) -> Html {
 	let handler = if handlerOf(f) == "" { "Not known" } else { handlerOf(f) }
 	signedInPage(
 		who,
@@ -517,6 +562,7 @@ fn faultPage(who: Who, f: Fault, seen: List[Seen], now: Int) -> Html {
 			<dt>First version</dt><dd>\(f.firstVersion.getOrElse("Not known"))</dd>
 		</dl>
 		\(statePart(f, now))
+		\(hoursPart(f, hours, now))
 		\(seenPart(seen, now))
 		\(agentPart(f))
 		"""

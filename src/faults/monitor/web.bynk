@@ -214,7 +214,14 @@ fn showFault(who: Who, id: Int) -> Effect[HttpResult[()]] given Clock, Store {
 	match row {
 		Ok(Some(fault)) => {
 			let seen <- Store.select[Seen](sql"FROM sightings WHERE fault = \(id) ORDER BY at DESC")
-			Page(faultPage(who, fault, seen.getOrElse([]), now.toEpochMillis()))
+			let hours <- Store.select[Hour](hoursSql(id, now))
+			Page(faultPage(
+				who,
+				fault,
+				seen.getOrElse([]),
+				hours.getOrElse([]),
+				now.toEpochMillis()
+			))
 		},
 		Ok(None) => PageError(
 			NotFound,
@@ -300,6 +307,7 @@ service housekeeping from cron {
 		let now <- Clock.now()
 		let gone <- Store.run(forgetSql(now - 90.days))
 		let _ <- Store.run(forgetSightingsSql())
+		let _ <- Store.run(forgetHoursSql(now))
 		let _ <- Store.run(forgetWorkersSql(now - 90.days))
 		let _ <- Store.run(forgetJobsSql(now - 90.days))
 		match gone {

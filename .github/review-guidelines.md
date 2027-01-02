@@ -2,7 +2,7 @@
 
 These are the maintainers' notes for reviewing a pull request here. Bynk
 Faults collects the faults of a project's Bynk Workers, groups them, shows each
-at its `.bynk` line and emails when one is new or returns. It is one Worker
+at its `.bynk` line and emails when one is new, returns or happens much more often. It is one Worker
 with one context (`faults.monitor`) and a D1 database, which people run in
 their own Cloudflare account. So a change is judged as a tool that has to be
 trusted when everything else is failing, and as something others will install
@@ -47,6 +47,10 @@ at the pinned `BYNK_VERSION`, `tests/deploy.sh` on Linux and macOS, and
   not one for each run it misses. A due time worked out wrong is a false alarm for everyone
   with that schedule, so `nextDue` must agree with Cloudflare's parser, `saffron`. A schedule
   that can't be read is never due.
+- **Spikes.** An open fault spikes at 20 times in a clock hour and three times its busiest
+  hour of the last eight days, and at most once a day. One statement finds and marks it, so
+  two checks at once send one alert. A false alarm teaches people to ignore the emails, so a
+  change to the rule needs a reason.
 - **Busy Workers.** The collector is handed every run of every watched Worker.
   Flag a database write for each run that isn't a fault, other than a scheduled job's, and a query or a
   table that grows without a limit.

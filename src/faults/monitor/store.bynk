@@ -35,6 +35,14 @@ type Fault = {
 	opened: Option[Int],
 	markedBy: Option[String],
 	markedAt: Option[Int],
+	told: Int,
+	hooked: Int,
+	spikeAt: Option[Int],
+	spikeSince: Option[Int],
+	spikeTimes: Option[Int],
+	spikePeak: Option[Int],
+	spikeTold: Int,
+	spikeHooked: Int,
 }
 
 ---
@@ -145,15 +153,26 @@ The faults that still wait for an email, oldest first. One email holds up to 50;
 the rest go in the next.
 ---
 fn untoldSql() -> Sql {
-	sql"FROM faults WHERE told = 0 AND open = 1 ORDER BY id LIMIT 50"
+	// Two lookups, because one with OR would read every open fault each minute.
+	sql"""
+	FROM faults WHERE id IN (
+		SELECT id FROM faults WHERE told = 0 AND open = 1
+		UNION ALL
+		SELECT id FROM faults WHERE spikeTold = 0 AND open = 1
+	) ORDER BY id LIMIT 50
+	"""
 }
 
 ---
 Marks faults as told. One seen again since the email was written still counts as
-told: the email's link shows its latest sighting.
+told: the email's link shows its latest sighting. A spike noticed since then is not.
 ---
-fn toldSql(id: Int) -> Sql {
-	sql"UPDATE faults SET told = 1 WHERE id = \(id)"
+fn toldSql(f: Fault) -> Sql {
+	sql"""
+	UPDATE faults SET told = 1,
+		spikeTold = CASE WHEN spikeAt IS \(f.spikeAt) THEN 1 ELSE spikeTold END
+	WHERE id = \(f.id)
+	"""
 }
 
 ---
@@ -172,15 +191,26 @@ The faults that still wait for a webhook, oldest first. A run sends up to 20; th
 go in a later one.
 ---
 fn unhookedSql() -> Sql {
-	sql"FROM faults WHERE hooked = 0 AND open = 1 ORDER BY id LIMIT 20"
+	// Two lookups, because one with OR would read every open fault each minute.
+	sql"""
+	FROM faults WHERE id IN (
+		SELECT id FROM faults WHERE hooked = 0 AND open = 1
+		UNION ALL
+		SELECT id FROM faults WHERE spikeHooked = 0 AND open = 1
+	) ORDER BY id LIMIT 20
+	"""
 }
 
 ---
-Notes that a fault's webhook was sent, unless the fault has returned since: that is
-another webhook.
+Notes that a fault's webhook was sent, unless the fault has returned or spiked since: that
+is another webhook. A fault that waits for both sends the one for its opening first.
 ---
 fn hookedSql(f: Fault) -> Sql {
-	sql"UPDATE faults SET hooked = 1 WHERE id = \(f.id) AND opened IS \(f.opened)"
+	if f.hooked == 0 {
+		sql"UPDATE faults SET hooked = 1 WHERE id = \(f.id) AND opened IS \(f.opened)"
+	} else {
+		sql"UPDATE faults SET spikeHooked = 1 WHERE id = \(f.id) AND spikeAt IS \(f.spikeAt)"
+	}
 }
 
 ---
@@ -188,7 +218,7 @@ Lets every waiting fault go by, in a copy with no webhook: turning one on later 
 start with old faults.
 ---
 fn passHooksSql() -> Sql {
-	sql"UPDATE faults SET hooked = 1 WHERE hooked = 0"
+	sql"UPDATE faults SET hooked = 1, spikeHooked = 1 WHERE hooked = 0 OR spikeHooked = 0"
 }
 
 ---
@@ -274,7 +304,7 @@ fn admit(kind: String, detail: String) -> Effect[()] given Clock, Logger, Store 
 
 fn markFixedSql(id: Int, by: String, now: Instant) -> Sql {
 	sql"""
-	UPDATE faults SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = NULL,
+	UPDATE faults SET open = 0, ignored = 0, spikeTold = 1, spikeHooked = 1, fixedAt = \(now.toEpochMillis()), fixedVersion = NULL,
 		markedBy = \(by), markedAt = \(now.toEpochMillis())
 	WHERE id = \(id)
 	"""
@@ -286,7 +316,7 @@ Marks a fault as fixed in the version after the one it was last seen in.
 fn markFixedNextSql(id: Int, by: String, now: Instant) -> Sql {
 	sql"""
 	UPDATE faults
-	SET open = 0, ignored = 0, fixedAt = \(now.toEpochMillis()), fixedVersion = version,
+	SET open = 0, ignored = 0, spikeTold = 1, spikeHooked = 1, fixedAt = \(now.toEpochMillis()), fixedVersion = version,
 		markedBy = \(by), markedAt = \(now.toEpochMillis())
 	WHERE id = \(id)
 	"""
@@ -295,7 +325,7 @@ fn markFixedNextSql(id: Int, by: String, now: Instant) -> Sql {
 fn ignoreSql(id: Int, by: String, now: Instant) -> Sql {
 	sql"""
 	UPDATE faults
-	SET open = 0, ignored = 1, markedBy = \(by), markedAt = \(now.toEpochMillis())
+	SET open = 0, ignored = 1, spikeTold = 1, spikeHooked = 1, markedBy = \(by), markedAt = \(now.toEpochMillis())
 	WHERE id = \(id)
 	"""
 }
@@ -335,6 +365,12 @@ fn store(s: Sighting) -> Effect[Bool] given Clock, Logger, Store {
 		Ok(_) => {
 			let _ <- Store.run(seenSql(s))
 			let _ <- Store.run(trimSql(s))
+			let counted <- Store.run(hourSql(s))
+			let _ <- if counted is Err(_) {
+				admit("spikes", "A sighting in \(s.worker) was not counted in its hour.")
+			} else {
+				Effect.pure(())
+			}
 			true
 		},
 		Err(_) => {

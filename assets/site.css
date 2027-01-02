@@ -106,6 +106,35 @@ th { font-weight: 600; color: var(--ink-muted); }
 .links { margin-left: .5rem; }
 .links a + a { margin-left: .5rem; }
 details pre { margin-top: .75rem; }
+.hours { margin: 0 0 1rem; }
+.hours .bars { display: flex; align-items: flex-end; height: 6rem; border-bottom: 1px solid var(--line-strong); }
+.hours i { flex: 1; height: 100%; }
+.hours i[class] { background: linear-gradient(var(--accent), var(--accent)) bottom / 100% var(--up) no-repeat; }
+.hours i[class]:hover { --accent: var(--brand); }
+.up-1 { --up: 5%; }
+.up-2 { --up: 10%; }
+.up-3 { --up: 15%; }
+.up-4 { --up: 20%; }
+.up-5 { --up: 25%; }
+.up-6 { --up: 30%; }
+.up-7 { --up: 35%; }
+.up-8 { --up: 40%; }
+.up-9 { --up: 45%; }
+.up-10 { --up: 50%; }
+.up-11 { --up: 55%; }
+.up-12 { --up: 60%; }
+.up-13 { --up: 65%; }
+.up-14 { --up: 70%; }
+.up-15 { --up: 75%; }
+.up-16 { --up: 80%; }
+.up-17 { --up: 85%; }
+.up-18 { --up: 90%; }
+.up-19 { --up: 95%; }
+.up-20 { --up: 100%; }
+@media (min-width: 45rem) {
+	.hours .bars { gap: 1px; }
+}
+.hours .ends { display: flex; justify-content: space-between; margin: .25rem 0 .5rem; font-size: .875rem; }
 
 dl { display: grid; grid-template-columns: max-content 1fr; gap: .375rem 1.5rem; margin: 0 0 2rem; }
 dt { color: var(--ink-muted); }
