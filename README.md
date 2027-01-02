@@ -130,15 +130,23 @@ Faults that turn up together are sent in one email, and no two emails are less t
 five minutes apart, so a bad deploy doesn't fill your inbox. An email that Cloudflare
 refuses is tried again every five minutes until it goes, and the front page says why.
 
+An open fault that suddenly happens much more often sends an email too: when it has
+happened at least 20 times in a clock hour, and at least three times as often as in its
+busiest hour of the last eight days. So a fault that is always busy in office hours, or in a
+nightly job, sends none. Each fault sends at most one of these a day. A new or returned
+fault is left alone until it has one full hour to compare with. After an update from 0.5.0
+or earlier, the faults you already have are left alone for eight days, while their hours are
+counted.
+
 For the case where Bynk Faults can't run at all, Cloudflare watches it from outside:
 [Issues](https://developers.cloudflare.com/workers/observability/issues/) is on for its
 Worker. Choose who hears of one in Cloudflare's dashboard.
 
 ## Webhooks
 
-Bynk Faults can also send each new or returned fault to an address of yours, as soon as
-it is stored. This asks for the address, which must start with `https://`, and shows a
-signing key for the receiver:
+Bynk Faults can also send each new or returned fault, and each one that happens much more
+often, to an address of yours. This asks for the address, which must start with
+`https://`, and shows a signing key for the receiver:
 
 ```sh
 ./deploy.sh ../my-faults --new-webhook
@@ -159,9 +167,10 @@ a `POST` with a body like this:
 }
 ```
 
-`type` is `fault.new` or `fault.returned`, and `fault` has every field that the
+`type` is `fault.new`, `fault.returned` or `fault.spiking`, and `fault` has every field that the
 [read-only API](#read-faults-from-a-tool) lists. The fault's message is left out, as it is
-from the emails.
+from the emails. With `fault.spiking` there is also `spike`, beside `fault`: `times` since
+`since`, the start of the hour, and `busiest`, the most in an hour of the eight days before.
 
 It is signed as [Standard Webhooks](https://www.standardwebhooks.com) describes, so a
 receiver can check it with one of that standard's libraries and the key. `webhook-id` is
@@ -179,7 +188,8 @@ own, so they need something in between.
 - **Fixed already** closes it now. Any later sighting opens it again.
 - **Ignore** keeps counting a fault, and never opens it or sends an alert.
 
-Each can be undone. A fault's page lists its latest 20 sightings with their versions
+Each can be undone. A fault's page draws how often it happened in each hour of the last
+eight days. It lists its latest 20 sightings with their versions
 and trace ids, and has a text to copy to a coding agent, with or without the message.
 
 ## Links to the source
@@ -215,7 +225,7 @@ The key only reads. It can't sign in or change a fault, and each `--new-read-key
 one before. A copy without a key answers `404`, and a wrong key gets `401`. If Cloudflare
 Access is in front of your copy, the tool has to pass that too.
 
-Bynk 1.6.0 also has an experimental `bynk faults`, which reads them in the
+Bynk 1.6.0 or later also has an experimental `bynk faults`, which reads them in the
 terminal. Say where your copy is in the project's `bynk.toml`, and put the read key in
 `BYNK_FAULTS_KEY`:
 

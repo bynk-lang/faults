@@ -3,13 +3,24 @@ context faults.monitor
 consumes bynk { Clock, Fetch, FetchError, FetchOptions, Logger, Method, Redirect, Request, Secret, Secrets }
 consumes bynk.crypto { Crypto, Digest }
 
-// Sends each new or returned fault to one address, signed as Standard Webhooks describes
+// Sends each new, returned or spiking fault to one address, signed as Standard Webhooks describes
 // (https://www.standardwebhooks.com). The address is a secret too, WEBHOOK_URL, because
 // many services put a token in it: no page, log line or error here may show it.
 
 type NoticeData = {
 	site: String,
 	fault: FaultEntry,
+	spike: Option[SpikeEntry],
+}
+
+---
+How much more often a fault happens: `times` since `since`, the start of a clock hour, and
+`busiest` in the busiest hour of the eight days before.
+---
+type SpikeEntry = {
+	since: Instant,
+	times: Int,
+	busiest: Int,
 }
 
 ---
@@ -31,19 +42,38 @@ type Hook = {
 
 ---
 The webhook's id: the same each time one is tried again, and a new one when the fault
-returns.
+returns or spikes.
 ---
 fn hookId(f: Fault) -> String {
-	"fault-\(f.id)-\(f.opened.getOrElse(f.firstSeen))"
+	if f.hooked == 0 {
+		"fault-\(f.id)-\(f.opened.getOrElse(f.firstSeen))"
+	} else {
+		"fault-\(f.id)-spike-\(f.spikeAt.getOrElse(0))"
+	}
 }
 
 fn noticeOf(f: Fault) -> Notice {
 	Notice {
-		kind: if f.fixedAt.isSome() { "fault.returned" } else { "fault.new" },
-		timestamp: Instant.fromEpochMillis(f.opened.getOrElse(f.firstSeen)),
+		kind: if f.hooked == 1 {
+			"fault.spiking"
+		} else if f.fixedAt.isSome() { "fault.returned" } else { "fault.new" },
+		timestamp: Instant.fromEpochMillis(if f.hooked == 1 {
+			f.spikeAt.getOrElse(0)
+		} else {
+			f.opened.getOrElse(f.firstSeen)
+		}),
 		data: NoticeData {
 			site: siteLabel(),
 			fault: entryOf(f),
+			spike: if f.hooked == 1 {
+				Some(SpikeEntry {
+					since: Instant.fromEpochMillis(f.spikeSince.getOrElse(0)),
+					times: f.spikeTimes.getOrElse(0),
+					busiest: f.spikePeak.getOrElse(0),
+				})
+			} else {
+				None
+			},
 		},
 	}
 }

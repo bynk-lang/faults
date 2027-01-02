@@ -45,12 +45,24 @@ The email's subject. It leaves out the message, which can hold personal data
 and would show on a locked phone. A fault with no line names its handler.
 ---
 fn alertSubject(f: Fault) -> String {
-	let what = if f.fixedAt.isSome() { "Fault returned" } else { "New fault" }
+	let what = if f.told == 1 {
+		"Fault happening more often"
+	} else if f.fixedAt.isSome() { "Fault returned" } else { "New fault" }
 	let handler = if f.line == None && f.handler != "" { ", \(alertHandler(f))" } else { "" }
 	"[\(siteLabel())] \(what): \(f.kind) at \(whereOf(f))\(handler)"
 }
 
+---
+The email's first words. One that was refused for so long that its fault now spikes too says
+both.
+---
 fn alertOpening(f: Fault) -> String {
+	if f.told == 1 {
+		spikeText(f)
+	} else if f.spikeTold == 0 { "\(openingOf(f)) \(spikeText(f))" } else { openingOf(f) }
+}
+
+fn openingOf(f: Fault) -> String {
 	if isMissed(f) {
 		f.message
 	} else if f.fixedAt.isSome() {
@@ -111,13 +123,23 @@ fn alertHtml(f: Fault) -> Option[String] {
 The email for several faults at once, such as those of a bad deploy.
 ---
 fn digestSubject(faults: List[Fault]) -> String {
-	"[\(siteLabel())] \(faults.length()) new or returned faults"
+	let what = if faults.all((f) => f.told == 0) {
+		"new or returned faults"
+	} else if faults.all((f) => f.told == 1) {
+		"faults happening more often"
+	} else {
+		"faults: new, returned or more often"
+	}
+	"[\(siteLabel())] \(faults.length()) \(what)"
 }
 
 fn digestLine(f: Fault) -> String {
-	let what = if f.fixedAt.isSome() { "Returned" } else { "New" }
+	let what = if f.told == 1 {
+		"More often"
+	} else if f.fixedAt.isSome() { "Returned" } else { "New" }
+	let spike = if f.spikeTold == 0 { "\(spikeText(f))\n" } else { "" }
 	let handler = if f.handler == "" { "" } else { ", \(alertHandler(f))" }
-	"\(what): \(f.kind) at \(whereOf(f))\(handler)\n\(SiteUrl)/faults/\(f.id)"
+	"\(what): \(f.kind) at \(whereOf(f))\(handler)\n\(spike)\(SiteUrl)/faults/\(f.id)"
 }
 
 fn digestText(faults: List[Fault]) -> String {
@@ -210,7 +232,7 @@ fn post() -> Effect[Bool] given Clock, Logger, Store, Alerts {
 }
 
 fn told(f: Fault) -> Effect[()] given Logger, Store {
-	let marked <- Store.run(toldSql(f.id))
+	let marked <- Store.run(toldSql(f))
 	match marked {
 		Ok(_) => Effect.pure(()),
 		Err(_) => Logger.error("a fault's email was sent and not noted, so it will be sent again"),
@@ -224,6 +246,7 @@ service mailer from cron {
 	{
 		let now <- Clock.now()
 		let _ <- checkJobs(now)
+		do checkSpikes(now)
 		let mailed <- post()
 		let called <- callHook()
 		if !mailed {

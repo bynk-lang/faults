@@ -1,0 +1,120 @@
+context faults.monitor
+
+consumes bynk { Clock, Logger }
+consumes bynk.cloudflare { Sql }
+
+// Noticing an open fault that starts to happen much more often than it did. Each sighting is
+// counted in its clock hour, and an hour is compared with the busiest one before it, so a
+// fault that is always busy in the morning, or on Mondays, is no news.
+---
+How far back an hour is compared, and how long the counts are kept. More than a week, so that
+a weekly job is compared with its last run.
+---
+const HoursKept: Int = 192
+
+---
+Fewer than this in an hour is never a spike.
+---
+const SpikeLeast: Int = 20
+
+---
+How many times its busiest hour a fault has to reach.
+---
+const SpikeRatio: Int = 3
+
+---
+One clock hour of a fault, which `hour` names by its count since 1 January 1970.
+---
+type Hour = {
+	hour: Int,
+	times: Int,
+}
+
+fn hourOf(at: Instant) -> Int {
+	at.toEpochMillis() / 3600000
+}
+
+fn hourStart(hour: Int) -> Int {
+	hour * 3600000
+}
+
+---
+Counts a sighting in its hour.
+---
+fn hourSql(s: Sighting) -> Sql {
+	sql"""
+	INSERT INTO hours (fault, hour, times)
+	SELECT id, \(hourOf(s.at)), 1 FROM faults
+	WHERE worker = \(s.worker) AND context = \(s.context) AND handler = \(s.handler)
+		AND kind = \(s.kind) AND file = \(s.file) AND fn = \(s.fn)
+	ON CONFLICT (fault, hour) DO UPDATE SET times = times + 1
+	"""
+}
+
+fn hoursSql(id: Int, now: Instant) -> Sql {
+	sql"FROM hours WHERE fault = \(id) AND hour > \(hourOf(now) - HoursKept) ORDER BY hour"
+}
+
+fn forgetHoursSql(now: Instant) -> Sql {
+	sql"""
+	DELETE FROM hours
+	WHERE hour < \(hourOf(now) - HoursKept) OR fault NOT IN (SELECT id FROM faults)
+	"""
+}
+
+---
+Marks the faults that spike in this hour, so that their email and webhook wait. One
+statement finds and marks them, so two checks at once can't both do it, and a fault is
+marked at most once a day. One that was new or returned in this hour or the last is left:
+it has just had an alert, and no full hour to compare with.
+---
+fn spikeSql(hour: Int, now: Instant) -> Sql {
+	sql"""
+	UPDATE faults SET
+		spikeAt = \(now.toEpochMillis()),
+		spikeSince = \(hourStart(hour)),
+		spikeTimes = busy.times,
+		spikePeak = busy.peak,
+		spikeTold = 0,
+		spikeHooked = 0,
+		spikesFrom = \((now + 1.day).toEpochMillis())
+	FROM (
+		SELECT latest.fault AS fault, latest.times AS times, (
+			SELECT coalesce(max(past.times), 0) FROM hours AS past
+			WHERE past.fault = latest.fault AND past.hour < \(hour) AND past.hour >= \(hour - HoursKept)
+		) AS peak
+		FROM hours AS latest
+		WHERE latest.hour = \(hour) AND latest.times >= \(SpikeLeast)
+	) AS busy
+	WHERE faults.id = busy.fault AND busy.times >= \(SpikeRatio) * busy.peak
+		AND faults.open = 1 AND faults.spikesFrom <= \(now.toEpochMillis())
+		AND coalesce(faults.opened, faults.firstSeen) < \(hourStart(hour - 1))
+	"""
+}
+
+---
+Looks for spikes, in the hour it was a minute ago: a sighting is heard of a little after it
+happened, and an hour's last ones count too. If this fails, the next minute's check finds
+the same.
+---
+fn checkSpikes(now: Instant) -> Effect[()] given Clock, Logger, Store {
+	let found <- Store.run(spikeSql(hourOf(now - 1.minute), now))
+	match found {
+		Ok(_) => Effect.pure(()),
+		Err(_) => admit("spikes", "Faults that happen more often could not be looked for."),
+	}
+}
+
+---
+What an alert says about a spike.
+---
+fn spikeText(f: Fault) -> String {
+	let peak = f.spikePeak.getOrElse(0)
+	let since = minuteOf(f.spikeSince.getOrElse(0)).slice(11, 20)
+	let before = if peak == 0 {
+		"It hadn't happened in the eight days before that."
+	} else {
+		"Its busiest hour in the last eight days had \(peak)."
+	}
+	"It has happened \(f.spikeTimes.getOrElse(0)) times since \(since). \(before)"
+}

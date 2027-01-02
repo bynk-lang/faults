@@ -3,6 +3,14 @@
 What changed in each release of Bynk Faults, newest first. To update your copy, see
 "Look after it" in the [README](README.md).
 
+## Unreleased
+
+- An open fault that suddenly happens much more often sends an email, and a webhook with the
+  type `fault.spiking`: at least 20 times in an hour, and three times its busiest hour of the
+  last eight days. The faults you already have are left alone for the first eight days after
+  this update, while their hours are counted.
+- A fault's page draws how often it happened in each hour of the last eight days.
+
 ## 0.5.0 (1 January 2027)
 
 - A scheduled job that doesn't run when it is due is a fault, with one email or webhook for
