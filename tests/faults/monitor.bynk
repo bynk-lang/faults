@@ -1702,7 +1702,9 @@ suite faults.monitor {
 		do burst(14, 21)
 		do checkSpikes(atHour(14, 30))
 		let spiking <- all()
-		expect digestSubject(spiking.concat(spiking)) == "[faults.example.com] 2 faults happening more often"
+		expect digestSubject(
+			spiking.concat(spiking)
+		) == "[faults.example.com] 2 faults happening more often"
 		do sightingsIn(jobRun("tidy", 1), atHour(14, 0)).forEach((s) => note(s))
 		let _ <- post()
 		expect Alerts.send called once
