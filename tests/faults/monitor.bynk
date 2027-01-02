@@ -516,6 +516,13 @@ suite faults.monitor {
 		)
 	}
 
+	case "a second test fault doesn't take the first one's count for the hour" {
+		let _ <- web.POST("/test") by Owner("key")
+		let _ <- web.POST("/test") by Owner("key")
+		let hours <- Store.select[Hour](sql"FROM hours")
+		expect hours.getOrElse([]).map((h) => h.times) == [1]
+	}
+
 	case "a test fault is stored and emailed, each time" {
 		let _ <- web.POST("/test") by Owner("key")
 		expect Alerts.send called once
