@@ -248,8 +248,9 @@ fn sendTest(who: Who)
 {
 	let now <- Clock.now()
 	let _ <- Store.run(sql"DELETE FROM faults WHERE worker = \(TestWorker) AND kind = \(TestKind)")
-	// The new test can get the old one's id, and its sightings with it.
+	// The new test can get the old one's id, and its sightings and hours with it.
 	let _ <- Store.run(forgetSightingsSql())
+	let _ <- Store.run(forgetHoursSql(now))
 	do note(testSighting(now))
 	let _ <- post()
 	let _ <- callHook()
